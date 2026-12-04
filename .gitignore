@@ -17,3 +17,4 @@ data/local/
 *.db
 *.db-*
 .DS_Store
+docs/report/*.docx
