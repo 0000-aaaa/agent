@@ -30,7 +30,8 @@ def scored(runs: list[Result]) -> list[Result]:
 
 
 def all_passed(runs: list[Result]) -> bool:
-    return all(run["status"] == "pass" for run in runs)
+    valid = scored(runs)
+    return bool(valid) and all(run["status"] == "pass" for run in valid)
 
 
 def summarize(result: Result) -> str:
@@ -95,10 +96,11 @@ def summarize(result: Result) -> str:
     if not unstable:
         lines.append("全部用例每次都通过。")
     for name, group in unstable.items():
-        passed = sum(run["status"] == "pass" for run in group)
-        failure = next(run for run in group if run["status"] != "pass")
-        reason = (failure["error"] or "").splitlines()[0][:160]
-        lines.append(f"- `{name}`（{group[0]['category']}）：{passed}/{len(group)} 通过。{reason}")
+        valid = scored(group)
+        passed = sum(run["status"] == "pass" for run in valid)
+        failure = next((run for run in valid if run["status"] != "pass"), None)
+        reason = (failure["error"] or "").splitlines()[0][:160] if failure else "只有接口错误"
+        lines.append(f"- `{name}`（{group[0]['category']}）：{passed}/{len(valid)} 通过。{reason}")
     return "\n".join(lines)
 
 
