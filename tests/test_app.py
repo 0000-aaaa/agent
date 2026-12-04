@@ -209,3 +209,48 @@ def test_online_chat_commits_and_refreshes_task_list_without_confirm(
     reopened = AppTest.from_file(str(APP), default_timeout=20).run()
     assert any("回执 #1：新增" in text.value for text in reopened.text)
     assert len(sends) == 2
+
+
+def test_ui_persists_schedule_settings_and_allows_online_complete_and_restore(
+    tmp_path, monkeypatch
+):
+    db = tmp_path / "ui_actions.sqlite3"
+    monkeypatch.setenv("ASSIGNMENT_DB_PATH", str(db))
+    monkeypatch.setenv("LLM_API_KEY", "not-a-real-key")
+    monkeypatch.setenv("LLM_MODEL", "")
+    monkeypatch.setenv("LLM_BASE_URL", "")
+    store = TaskStore(db)
+    active = store.save(
+        Draft("create", "数据库系统", "实验一", datetime(2030, 1, 2, 20, tzinfo=TZ), 60)
+    )
+    archived = store.save(
+        Draft("create", "计算机网络", "抓包实验", datetime(2030, 1, 3, 20, tzinfo=TZ), 60)
+    )
+    store.update(archived, archived=True)
+
+    app = AppTest.from_file(str(APP), default_timeout=20).run()
+    assert not app.exception
+    app.sidebar.number_input(key="daily_minutes").set_value(90).run()
+    assert store.get_schedule_settings()[1] == 90
+    app.sidebar.number_input(key="daily_minutes").set_value(60).run()
+    assert store.get_schedule_settings()[1] == 60
+    assert app.sidebar.number_input(key="daily_minutes").value == 60
+
+    from datetime import time as dt_time
+
+    app.sidebar.time_input(key="daily_start").set_value(dt_time(19, 0)).run()
+    assert store.get_schedule_settings()[0] == dt_time(19, 0)
+    app.sidebar.time_input(key="daily_start").set_value(dt_time(20, 0)).run()
+    assert store.get_schedule_settings()[0] == dt_time(20, 0)
+    assert app.sidebar.time_input(key="daily_start").value == dt_time(20, 0)
+
+    click(app, "标记完成")
+    assert store.find(active.course, active.title).completed
+
+    click(app, "恢复选中作业")
+    restored = store.find(archived.course, archived.title)
+    assert restored is not None and not restored.archived and restored.id == archived.id
+
+    reopened = AppTest.from_file(str(APP), default_timeout=20).run()
+    assert reopened.sidebar.number_input(key="daily_minutes").value == 60
+    assert reopened.sidebar.time_input(key="daily_start").value == dt_time(20, 0)

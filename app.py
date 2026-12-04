@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import datetime, time
 from pathlib import Path
+from uuid import uuid4
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -116,6 +117,12 @@ def render_chat(
         )
     if not message or not message.strip():
         return
+    pending_request = st.session_state.get("pending_chat_request")
+    if isinstance(pending_request, dict) and pending_request.get("message") == message:
+        request_id = str(pending_request["id"])
+    else:
+        request_id = uuid4().hex
+        st.session_state["pending_chat_request"] = {"id": request_id, "message": message}
     with live_tool_trace(show_trace, "正在处理你的指令…") as on_tool_progress:
         try:
             reply = agent.respond(
@@ -124,11 +131,13 @@ def render_chat(
                 now=now,
                 daily_start=daily_start,
                 daily_minutes=daily_minutes,
+                request_id=request_id,
                 on_tool_progress=on_tool_progress,
             )
         except sqlite3.Error:
             st.error("暂时无法读取本次操作的状态。请先核对下方作业和回执，避免重复执行。")
             return
+    st.session_state.pop("pending_chat_request", None)
     turn = ChatTurn(message, reply)
     history.append(turn)
     render_chat_turn(turn)
@@ -203,7 +212,6 @@ def render_tasks(
     tasks: list[Task],
     now: datetime,
     *,
-    manual: bool,
     sources: dict[int, NoticeSource],
 ) -> None:
     st.subheader("作业列表")
@@ -230,7 +238,7 @@ def render_tasks(
             row["来源"] = f"{source.label} · {source.title} ({source.notice_id})" if source else ""
     st.dataframe(rows, hide_index=True)
     pending = {task.id: f"{task.course} / {task.title}" for task in tasks if not task.completed}
-    if pending and manual:
+    if pending:
         chosen = st.selectbox("选择要完成的作业", list(pending), format_func=pending.__getitem__)
         if st.button("标记完成") and chosen is not None:
             try:
@@ -329,6 +337,14 @@ def main() -> None:
         st.error("无法打开本地任务数据库，请检查 ASSIGNMENT_DB_PATH 或目录权限。")
         return
 
+    try:
+        saved_start, saved_minutes = store.get_schedule_settings()
+    except sqlite3.Error:
+        saved_start, saved_minutes = time(18, 0), 120
+
+    st.session_state.setdefault("daily_start", saved_start)
+    st.session_state.setdefault("daily_minutes", saved_minutes)
+
     with st.sidebar:
         st.caption(f"当前模式：{mode}")
         online = isinstance(parser, OnlineParser)
@@ -338,8 +354,15 @@ def main() -> None:
             help="执行中显示工具名称、结果摘要和耗时。关闭后仍可查看最终工具记录和写入回执。",
         )
         st.header("每日空闲设置")
-        daily_start = st.time_input("每天从几点开始", time(18, 0), step=300)
-        daily_minutes = st.number_input("每天可用分钟", min_value=1, max_value=480, value=120)
+        daily_start = st.time_input("每天从几点开始", key="daily_start", step=300)
+        daily_minutes = int(
+            st.number_input("每天可用分钟", min_value=1, max_value=480, key="daily_minutes")
+        )
+        if (daily_start, daily_minutes) != (saved_start, saved_minutes):
+            try:
+                store.save_schedule_settings(daily_start, daily_minutes)
+            except (ValueError, sqlite3.Error):
+                st.warning("未能保存每日空闲设置，本轮仍按当前设置排程。")
     if flash := st.session_state.pop("flash", None):
         level, message = flash
         st.warning(message) if level == "warning" else st.success(message)
@@ -348,10 +371,27 @@ def main() -> None:
     intake = AssignmentAgent(parser, store)
     if isinstance(parser, OnlineParser):
         render_chat(
-            ChatAgent(parser, store), now, daily_start, int(daily_minutes), show_trace=show_trace
+            ChatAgent(parser, store), now, daily_start, daily_minutes, show_trace=show_trace
         )
         with st.expander("仅预览通知（确认前不写入）"):
             render_intake(intake, mode, now, show_trace=show_trace)
+        usage = st.session_state.setdefault(
+            "llm_usage", {"requests": 0, "prompt_tokens": 0, "completion_tokens": 0}
+        )
+        usage["requests"] += parser.usage.requests
+        usage["prompt_tokens"] += parser.usage.prompt_tokens
+        usage["completion_tokens"] += parser.usage.completion_tokens
+        with st.sidebar:
+            if usage["requests"]:
+                st.divider()
+                st.caption(
+                    f"本会话模型调用：{usage['requests']} 次 ｜ "
+                    f"输入 {usage['prompt_tokens']:,} / 输出 {usage['completion_tokens']:,} tokens"
+                )
+            if st.session_state.get("chat_history") and st.button("清空当前对话"):
+                st.session_state["chat_history"] = []
+                st.session_state.pop("pending_chat_request", None)
+                st.rerun()
     else:
         render_intake(intake, mode, now)
     try:
@@ -363,15 +403,39 @@ def main() -> None:
     except sqlite3.Error:
         st.error("暂时无法读取任务库；请检查本地数据库后重试。")
         return
-    render_tasks(store, tasks, now, manual=not online, sources=sources)
+    render_tasks(store, tasks, now, sources=sources)
     render_content_editor(store, tasks)
-    render_plan(tasks, now, daily_start, int(daily_minutes))
+    render_plan(tasks, now, daily_start, daily_minutes)
     if archived:
         with st.expander("回收区"):
-            for task in archived[:8]:
+            visible = archived[:8]
+            for task in visible:
                 st.text(f"#{task.id} {task.course} / {task.title}")
             if len(archived) > 8:
                 st.caption("仅显示前 8 项；在线对话可继续查询回收区。")
+            archived_labels = {
+                task.id: f"#{task.id} {task.course} / {task.title}" for task in visible
+            }
+            restore_id = st.selectbox(
+                "选择要恢复的作业",
+                list(archived_labels),
+                format_func=archived_labels.__getitem__,
+                key="restore_archived_select",
+            )
+            if st.button("恢复选中作业") and restore_id is not None:
+                target = next(task for task in visible if task.id == restore_id)
+                try:
+                    store.update(target, archived=False)
+                except TaskConflict as exc:
+                    st.warning(str(exc))
+                except sqlite3.Error:
+                    st.error("暂时无法恢复作业，请稍后重试。")
+                else:
+                    st.session_state.flash = (
+                        "success",
+                        f"已恢复 #{target.id} {target.course} / {target.title}。",
+                    )
+                    st.rerun()
     if receipts:
         with st.expander("最近的写入回执"):
             for receipt in receipts:

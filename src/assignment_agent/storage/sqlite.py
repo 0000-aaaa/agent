@@ -1,7 +1,7 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, time
 from pathlib import Path
 from typing import Final
 
@@ -14,6 +14,10 @@ from assignment_agent.domain.models import (
     identity,
 )
 from assignment_agent.storage.journal import Receipt, create_journal, read_receipt, record
+
+DEFAULT_DAILY_START = time(18, 0)
+DEFAULT_DAILY_MINUTES = 120
+REQUIRED_TABLES = frozenset({"tasks", "operations", "chat_requests", "notice_sources", "settings"})
 
 
 class _Unchanged:
@@ -48,45 +52,118 @@ class TaskStore:
     def __init__(self, path: Path):
         self.path = path
         path.parent.mkdir(parents=True, exist_ok=True)
-        with closing(self._connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS tasks (
-                    id INTEGER PRIMARY KEY,
-                    course TEXT NOT NULL,
-                    title TEXT NOT NULL,
-                    course_key TEXT NOT NULL,
-                    title_key TEXT NOT NULL,
-                    deadline TEXT NOT NULL,
-                    estimated_minutes INTEGER NOT NULL CHECK(estimated_minutes BETWEEN 1 AND 2400),
-                    completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1)),
-                    version INTEGER NOT NULL DEFAULT 1,
-                    archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
-                    content TEXT,
-                    UNIQUE(course_key, title_key)
-                )
-            """)
+        if self._schema_ready():
+            return
+        with closing(self._connect()) as db:
+            db.execute("PRAGMA journal_mode = WAL")
+            with db:
+                db.execute("BEGIN IMMEDIATE")
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS tasks (
+                        id INTEGER PRIMARY KEY,
+                        course TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        course_key TEXT NOT NULL,
+                        title_key TEXT NOT NULL,
+                        deadline TEXT NOT NULL,
+                        estimated_minutes INTEGER NOT NULL CHECK(estimated_minutes BETWEEN 1 AND 2400),
+                        completed INTEGER NOT NULL DEFAULT 0 CHECK(completed IN (0, 1)),
+                        version INTEGER NOT NULL DEFAULT 1,
+                        archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1)),
+                        content TEXT,
+                        UNIQUE(course_key, title_key)
+                    )
+                """)
+                columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
+                if "archived" not in columns:
+                    db.execute(
+                        "ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))"
+                    )
+                if "content" not in columns:
+                    db.execute("ALTER TABLE tasks ADD COLUMN content TEXT")
+                create_journal(db)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS notice_sources (
+                        provider TEXT NOT NULL, notice_id TEXT NOT NULL,
+                        task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
+                        label TEXT NOT NULL, title TEXT NOT NULL,
+                        PRIMARY KEY (provider, notice_id)
+                    )
+                """)
+                db.execute("""
+                    CREATE TABLE IF NOT EXISTS settings (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    )
+                """)
+
+    def _schema_ready(self) -> bool:
+        if not self.path.exists():
+            return False
+        with closing(self._connect()) as db:
+            mode = db.execute("PRAGMA journal_mode").fetchone()
+            if mode is None or str(mode[0]).lower() != "wal":
+                return False
+            tables = {
+                row["name"]
+                for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+            }
+            if not REQUIRED_TABLES <= tables:
+                return False
+            indexes = {
+                row["name"]
+                for row in db.execute("SELECT name FROM sqlite_master WHERE type = 'index'")
+            }
+            if "operations_request" not in indexes:
+                return False
             columns = {row["name"] for row in db.execute("PRAGMA table_info(tasks)")}
-            if "archived" not in columns:
-                db.execute(
-                    "ALTER TABLE tasks ADD COLUMN archived INTEGER NOT NULL DEFAULT 0 CHECK(archived IN (0, 1))"
-                )
-            if "content" not in columns:
-                db.execute("ALTER TABLE tasks ADD COLUMN content TEXT")
-            create_journal(db)
-            db.execute("""
-                CREATE TABLE IF NOT EXISTS notice_sources (
-                    provider TEXT NOT NULL, notice_id TEXT NOT NULL,
-                    task_id INTEGER NOT NULL UNIQUE REFERENCES tasks(id),
-                    label TEXT NOT NULL, title TEXT NOT NULL,
-                    PRIMARY KEY (provider, notice_id)
-                )
-            """)
+            return {"archived", "content"} <= columns
 
     def _connect(self) -> sqlite3.Connection:
-        db = sqlite3.connect(self.path)
+        db = sqlite3.connect(self.path, timeout=5.0)
         db.row_factory = sqlite3.Row
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA busy_timeout = 5000")
         return db
+
+    def get_schedule_settings(self) -> tuple[time, int]:
+        with closing(self._connect()) as db:
+            rows = {
+                row["key"]: row["value"]
+                for row in db.execute(
+                    "SELECT key, value FROM settings WHERE key IN ('daily_start', 'daily_minutes')"
+                )
+            }
+        start = DEFAULT_DAILY_START
+        if raw_start := rows.get("daily_start"):
+            try:
+                parsed = time.fromisoformat(raw_start)
+                if parsed.tzinfo is None:
+                    start = parsed.replace(second=0, microsecond=0)
+            except ValueError:
+                pass
+        minutes = DEFAULT_DAILY_MINUTES
+        if raw_minutes := rows.get("daily_minutes"):
+            try:
+                parsed_minutes = int(raw_minutes)
+                if 1 <= parsed_minutes <= 480:
+                    minutes = parsed_minutes
+            except ValueError:
+                pass
+        return start, minutes
+
+    def save_schedule_settings(self, daily_start: time, daily_minutes: int) -> None:
+        if daily_start.tzinfo is not None or not 1 <= daily_minutes <= 480:
+            raise ValueError("use a local start time and a daily budget of 1–480 minutes")
+        start_text = daily_start.replace(second=0, microsecond=0).isoformat(timespec="minutes")
+        minutes_text = str(daily_minutes)
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            db.executemany(
+                """INSERT INTO settings (key, value) VALUES (?, ?)
+                   ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+                [("daily_start", start_text), ("daily_minutes", minutes_text)],
+            )
 
     @staticmethod
     def _task(row: sqlite3.Row) -> Task:
@@ -192,12 +269,12 @@ class TaskStore:
     def save(
         self, draft: Draft, *, request_id: str | None = None, source: NoticeSource | None = None
     ) -> Task:
+        if source is not None and draft.action != "create":
+            raise ValueError("A notice source can only be attached to a new task")
         deadline = draft.deadline.astimezone(TZ).isoformat(timespec="microseconds")
         with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             if source is not None:
-                if draft.action != "create":
-                    raise ValueError("A notice source can only be attached to a new task")
-                db.execute("BEGIN IMMEDIATE")
                 existing = db.execute(
                     "SELECT task_id FROM notice_sources WHERE provider = ? AND notice_id = ?",
                     (source.provider, source.notice_id),

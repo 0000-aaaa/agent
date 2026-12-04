@@ -60,7 +60,7 @@ class ToolRuntime:
         endpoint = base_url or (
             DEEPSEEK_URL if model.startswith("deepseek-") else "https://api.openai.com/v1"
         )
-        self.client = OpenAI(api_key=api_key, base_url=endpoint, timeout=30, max_retries=0)
+        self.client = OpenAI(api_key=api_key, base_url=endpoint, timeout=30, max_retries=1)
         self.model = model
         self.usage = Usage()
         self.extra_body = (
