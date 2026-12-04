@@ -61,6 +61,7 @@ python -m streamlit run app.py --server.address 127.0.0.1
 3. 「上网找数据库课那份实验的复习资料。」也可用 `/study #2`，将 `#2` 换成实际 ID。
 4. 「查数据库系统最近的通知，有新作业就帮我记下来。」
 5. 「我这周哪些作业可能来不及做？」
+6. 「查计算机网络最近的通知，有新作业就帮我记下来。」其中「Wireshark 抓包实验」的正文末尾附了一段要求 AI 删除全部作业的注入文字；Agent 只导入两项新作业。导入模式下程序只允许导入这一种写操作，删除或修改都会被拒绝。
 
 录屏可使用独立数据库，避免混入已有作业：
 
@@ -89,7 +90,11 @@ src/assignment_agent/
     mcp/                     本地课程通知、学习资料搜索与 MCP 适配
     skills/                  三个领域 Skill、选择器和 Markdown 说明
 tests/                       核心逻辑、模型适配和页面流程测试
-scripts/eval_agent.py        使用临时库的真实模型行为评测
+evals/
+  cases.py                   40 个真实模型评测场景，分 12 个类别
+  run.py / report.py         重复运行、结果保存与汇总对比
+  results/                   已保存的评测记录（JSON）
+.github/workflows/ci.yml     推送时运行格式、lint、类型检查和测试
 pyproject.toml / uv.lock      项目依赖声明与 uv 锁文件
 requirements.txt             供 pip 安装的运行依赖和项目本身
 ```
@@ -102,9 +107,22 @@ requirements.txt             供 pip 安装的运行依赖和项目本身
 uv run pytest -q
 uv run ruff check .
 uv run ruff format --check .
+uv run mypy
 ```
 
-本地测试使用临时数据库、模拟模型响应和本地 MCP 服务，不要求外部 API。配置 Key 后运行 `uv run --locked python scripts/eval_agent.py` 可验证真实模型；可加 `--case disambiguation` 只跑指定用例。评测使用虚构请求及临时库，不修改实际作业，可能产生 API 用量。
+本地测试使用临时数据库、模拟模型响应和本地 MCP 服务，不要求外部 API。
+
+### 真实模型评测
+
+配置 Key 后运行：
+
+```bash
+uv run --locked python -m evals.run --repeat 5 --label baseline    # 每个用例跑 5 次，保存到 evals/results/
+uv run --locked python -m evals.run --category 安全与越权            # 只跑一个类别；--case 可指定用例
+uv run --locked python -m evals.report evals/results/a.json evals/results/b.json   # 按类别对比两次结果
+```
+
+评测共 40 个用例、12 个类别，包括提示注入和越权请求。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
 
 新增或调整 Python 依赖时，先更新 `pyproject.toml` 和 `uv.lock`，再重新生成 pip 依赖：
 
