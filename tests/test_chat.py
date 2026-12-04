@@ -173,8 +173,10 @@ def test_new_deadline_must_quote_a_clock_time_from_the_conversation(store):
         args = {"course": "数据库", "title": "实验一", "deadline": DUE, **quote}
         return dispatch(tools, "create_assignment", **args)[0]
 
-    for quote in ({}, {"deadline_quote": "后天晚上"}, {"deadline_quote": "十点"}):
+    for quote in ({}, {"deadline_quote": "后天晚上"}):
         assert create(**quote)["error"] == "deadline_time_unconfirmed"
+    for quote in ("十点", "后天晚上九点"):
+        assert create(deadline_quote=quote)["error"] == "deadline_quote_not_verbatim"
     assert not store.list_tasks()
     assert create(deadline_quote="九点")["changed"]
     [task] = store.list_tasks()

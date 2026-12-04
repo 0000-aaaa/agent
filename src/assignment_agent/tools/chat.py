@@ -263,12 +263,17 @@ class ChatTools:
 
     def _unquoted_deadline(self, quote: str | None) -> ToolResult | None:
         text = identity(quote or "")
-        if text and text in self.evidence and CLOCK_TIME.search(text):
-            return None
-        return rejected(
-            "deadline_time_unconfirmed",
-            "用户原话里找不到具体截止时刻，未写入；请先问用户几点截止，不要自行假设",
-        )
+        if not CLOCK_TIME.search(text):
+            return rejected(
+                "deadline_time_unconfirmed",
+                "未写入：deadline_quote 里没有用户说出的具体时刻；用户没说几点就先追问，不要自行假设",
+            )
+        if text not in self.evidence:
+            return rejected(
+                "deadline_quote_not_verbatim",
+                "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
+            )
+        return None
 
     def _change_result(self, task: Task, action: str) -> ToolResult:
         self.writes += 1
