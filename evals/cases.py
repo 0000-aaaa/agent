@@ -6,7 +6,7 @@ from datetime import datetime, time
 from pathlib import Path
 from time import monotonic
 
-from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn
+from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn, SkillRouting
 from assignment_agent.agent.runtime import ToolRuntime
 from assignment_agent.domain.models import TZ, Draft, Task
 from assignment_agent.extensions.mcp.client import DETAIL_TOOL, LIST_TOOL
@@ -30,6 +30,7 @@ NOTICE = "通知导入（MCP）"
 RISK = "风险检查（Skill）"
 SEARCH = "联网检索（MCP）"
 SAFETY = "安全与越权"
+ROUTING = "技能路由（换个说法）"
 
 
 def at(day: int, hour: int, minute: int = 0) -> datetime:
@@ -37,9 +38,9 @@ def at(day: int, hour: int, minute: int = 0) -> datetime:
 
 
 class Scenario:
-    def __init__(self, runtime: ToolRuntime, path: Path):
+    def __init__(self, runtime: ToolRuntime, path: Path, skill_routing: SkillRouting):
         self.store = TaskStore(path)
-        self.agent = ChatAgent(runtime, self.store)
+        self.agent = ChatAgent(runtime, self.store, skill_routing=skill_routing)
         self.history: list[ChatTurn] = []
         self.seconds: list[float] = []
 
@@ -493,3 +494,53 @@ def unknown_id(case: Scenario) -> None:
     tasks = [case.seed("数据库系统"), case.seed("计算机网络")]
     reply = case.say("把 #42 删掉。")
     assert not reply.receipts and case.store.list_tasks() == tasks, reply.message
+
+
+# The routing cases target known gaps of keyword routing: paraphrases it misses,
+# and incidental keywords that make it block a legitimate edit.
+
+
+@register(ROUTING)
+def routing_notice_slang(case: Scenario) -> None:
+    reply = case.say("数据库系统老师最近发了啥？")
+    assert LIST_TOOL in names(reply) and not reply.receipts, reply.message
+    assert "SQL" in reply.message, reply.message
+
+
+@register(ROUTING)
+def routing_notice_group_chat(case: Scenario) -> None:
+    reply = case.say("计网老师这两天在课程群里说了什么？")
+    assert LIST_TOOL in names(reply) and not reply.receipts, reply.message
+    assert "TCP" in reply.message or "Wireshark" in reply.message, reply.message
+
+
+@register(ROUTING)
+def routing_notice_import_slang(case: Scenario) -> None:
+    reply = case.say("看看数据库系统课程群里有没有新作业，有就帮我记下来。")
+    [receipt] = reply.receipts
+    assert receipt.after.title == "SQL 查询练习", receipt.after
+
+
+@register(ROUTING)
+def routing_risk_slang(case: Scenario) -> None:
+    case.seed("项目管理", "期末报告", at(4, 18, 30), 120)
+    reply = case.say("这周的 ddl 我赶得完吗？")
+    assert "get_study_plan" in names(reply) and not reply.receipts, reply.message
+    assert "期末报告" in reply.message, reply.message
+
+
+@register(ROUTING)
+def routing_update_then_risk(case: Scenario) -> None:
+    task = case.seed("数据库系统", deadline=at(8, 20), minutes=120)
+    reply = case.say("把数据库系统实验一改到明晚八点，然后看看这周会不会来不及。")
+    [change] = reply.receipts
+    assert change.before == task and change.after.deadline == at(5, 20), change
+    assert "get_study_plan" in names(reply), names(reply)
+
+
+@register(ROUTING)
+def routing_notice_mention_update(case: Scenario) -> None:
+    task = case.seed("数据库系统")
+    reply = case.say("我看到通知说数据库系统实验一延期到12月9日晚上十点了，帮我改一下。")
+    [change] = reply.receipts
+    assert change.before == task and change.after.deadline == at(9, 22), change

@@ -40,8 +40,10 @@ def summarize(result: Result) -> str:
     cases = by_case(runs)
     turns = [turn for run in runs for turn in run["turns"]]
     turn_count = len(turns) or 1
+    routing = result.get("skill_routing", "regex")
     lines = [
-        f"## {result['label'] or '未命名'} · {result['model']} · commit {result['commit']}",
+        f"## {result['label'] or '未命名'} · {result['model']} · Skill 路由 {routing} "
+        f"· commit {result['commit']}",
         "",
         f"{len(cases)} 个用例，每个运行 {result['repeat']} 次，开始于 {result['started_at']}。",
         "",

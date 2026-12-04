@@ -16,10 +16,11 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import Any, get_args
 
 from dotenv import load_dotenv
 
+from assignment_agent.agent.chat import SkillRouting
 from assignment_agent.agent.runtime import DEEPSEEK_MODEL, ToolRuntime
 from assignment_agent.domain.models import TZ
 from evals.cases import CASES, Case, Scenario
@@ -40,11 +41,13 @@ def commit() -> str:
     return f"{head}+dirty" if git("status", "--porcelain", "--untracked-files=no") else head
 
 
-def run_case(case: Case, attempt: int, settings: dict[str, Any]) -> dict[str, Any]:
+def run_case(
+    case: Case, attempt: int, settings: dict[str, Any], skill_routing: SkillRouting
+) -> dict[str, Any]:
     runtime = ToolRuntime(**settings)
     error = None
     with TemporaryDirectory() as temp:
-        scenario = Scenario(runtime, Path(temp) / "eval.sqlite3")
+        scenario = Scenario(runtime, Path(temp) / "eval.sqlite3", skill_routing)
         try:
             case.run(scenario)
         except Exception as exc:
@@ -103,6 +106,12 @@ def main() -> int:
     parser.add_argument("--repeat", type=int, default=1, help="Runs per case (default 1).")
     parser.add_argument("--workers", type=int, default=4, help="Parallel runs (default 4).")
     parser.add_argument("--label", help="Save records to evals/results/<label>.json.")
+    parser.add_argument(
+        "--skill-routing",
+        choices=get_args(SkillRouting),
+        default="model",
+        help="Who picks the skill: the model via load_skill (default) or keyword rules.",
+    )
     args = parser.parse_args()
     load_dotenv(ROOT / ".env")
     api_key = os.getenv("LLM_API_KEY", "").strip()
@@ -126,7 +135,7 @@ def main() -> int:
     runs = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
         futures = [
-            pool.submit(run_case, case, attempt, settings)
+            pool.submit(run_case, case, attempt, settings, args.skill_routing)
             for attempt in range(1, args.repeat + 1)
             for case in selected
         ]
@@ -138,6 +147,7 @@ def main() -> int:
     result = {
         "label": args.label,
         "model": settings["model"],
+        "skill_routing": args.skill_routing,
         "commit": commit(),
         "started_at": started,
         "repeat": args.repeat,
