@@ -60,12 +60,12 @@ class SkillRouter:
                 return rejected(
                     "search_not_requested", "用户没有明确要求联网检索，未加载；需要用户明确说明"
                 )
-            self.web.register(self.tools.registry)
             self._restrict_writes(frozenset())
+            self.web.register(self.tools.registry)
         elif skill == NOTICE_IMPORT:
+            self._restrict_writes(frozenset({IMPORT_TOOL}) if self.can_import else frozenset())
             client = CourseNoticeClient(self.now)
             register_notice_tools(self.tools, client, can_import=self.can_import)
-            self._restrict_writes(frozenset({IMPORT_TOOL}) if self.can_import else frozenset())
         self.loaded.append(skill)
         return ToolResult(
             {"skill_id": skill.id, "instructions": skill.instructions()},
@@ -73,4 +73,6 @@ class SkillRouter:
         )
 
     def _restrict_writes(self, permitted: frozenset[str]) -> None:
-        self.tools.allowed_writes = (self.tools.allowed_writes or frozenset()) | permitted
+        """Each external skill narrows the turn's writes; a later one can never widen them."""
+        allowed = self.tools.allowed_writes
+        self.tools.allowed_writes = permitted if allowed is None else allowed & permitted

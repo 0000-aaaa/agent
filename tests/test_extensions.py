@@ -86,7 +86,8 @@ def test_model_routing_loads_tools_on_demand_and_scopes_writes_after_external_da
             registry.dispatch(LOAD_TOOL, '{"skill_id":"notice-import"}')
             assert {LIST_TOOL, DETAIL_TOOL} <= names(registry)
             assert (IMPORT_TOOL in names(registry)) is self.can_import
-            assert registry.dispatch("create_assignment", "{}")[0]["error"] == "write_out_of_scope"
+            for name in ("create_assignment", "update_assignment", "delete_assignment"):
+                assert registry.dispatch(name, "{}")[0]["error"] == "write_out_of_scope"
             web = registry.dispatch(LOAD_TOOL, '{"skill_id":"study-search"}')[0]
             assert web["error"] == "search_not_requested"
             return "已处理", ()
@@ -99,6 +100,26 @@ def test_model_routing_loads_tools_on_demand_and_scopes_writes_after_external_da
     runtime.can_import = True
     assert agent.respond("看看课程群里有没有新作业，有就帮我记下来", [], **settings).skills
     assert not store.list_tasks()
+
+
+def test_a_later_skill_cannot_reopen_writes_closed_by_web_content(tmp_path):
+    store = TaskStore(tmp_path / "order.sqlite3")
+
+    class FakeRuntime:
+        def run(self, messages, registry, **kwargs):
+            assert "skill_id" in registry.dispatch(LOAD_TOOL, '{"skill_id":"study-search"}')[0]
+            registry.dispatch(LOAD_TOOL, '{"skill_id":"notice-import"}')
+            import_call = registry.dispatch(IMPORT_TOOL, '{"notice_id":"db-sql-01"}')[0]
+            assert import_call["error"] == "write_out_of_scope"
+            return "已处理", ()
+
+    ChatAgent(FakeRuntime(), store).respond(
+        "上网找数据库实验的复习资料，再查数据库通知，有新作业就帮我导入",
+        [],
+        now=NOW,
+        daily_start=time(18),
+        daily_minutes=120,
+    )
 
 
 def test_notice_service_failure_returns_observation(monkeypatch, tmp_path):
