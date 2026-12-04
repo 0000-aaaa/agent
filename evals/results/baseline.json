@@ -1,7 +1,7 @@
 {
  "label": "baseline",
  "model": "deepseek-flash",
- "commit": "a82fd52",
+ "commit": "c51dc03",
  "started_at": "2026-12-04T21:24:54+08:00",
  "repeat": 5,
  "runs": [
