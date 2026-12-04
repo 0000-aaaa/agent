@@ -95,7 +95,9 @@ tests/                       核心逻辑、模型适配和页面流程测试
 evals/
   cases.py                   48 个真实模型评测场景，分 13 个类别
   run.py / report.py         重复运行、结果保存与汇总对比
+  figures.py                 由评测记录生成报告图表
   results/                   已保存的评测记录（JSON）
+docs/report/                 报告草稿：评测与分析、安全设计及图表
 .github/workflows/ci.yml     推送时运行格式、lint、类型检查和测试
 pyproject.toml / uv.lock      项目依赖声明与 uv 锁文件
 requirements.txt             供 pip 安装的运行依赖和项目本身
@@ -123,6 +125,7 @@ uv run --locked python -m evals.run --repeat 5 --label baseline    # 每个用�
 uv run --locked python -m evals.run --category 安全与越权            # 只跑一个类别；--case 可指定用例
 uv run --locked python -m evals.run --skill-routing regex --label routing-regex   # 用旧的关键词路由做对照
 uv run --locked python -m evals.report evals/results/a.json evals/results/b.json   # 按类别对比两次结果
+uv run --locked python -m evals.figures                             # 重新生成 docs/report/ 里的图表
 ```
 
 评测共 48 个用例、13 个类别，包括提示注入、越权请求和换个说法的 Skill 路由。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
