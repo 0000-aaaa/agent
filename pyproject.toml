@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = ["pytest>=8.3,<10", "ruff>=0.11,<1"]
+dev = ["mypy>=1.15,<3", "pytest>=8.3,<10", "ruff>=0.11,<1"]
 
 [build-system]
 requires = ["hatchling"]
@@ -26,6 +26,10 @@ packages = ["src/assignment_agent"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+python_version = "3.12"
+files = ["src", "evals", "tests", "app.py"]
 
 [tool.ruff]
 target-version = "py312"

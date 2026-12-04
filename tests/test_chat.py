@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 from openai import OpenAIError
+from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 
 from assignment_agent.agent.chat import ChatAgent, ChatTurn
@@ -157,6 +158,41 @@ def test_committed_write_is_reported_when_model_fails_before_reply(store, monkey
         "加一个作业", [], now=NOW, daily_start=time(18), daily_minutes=120, request_id="once"
     )
     assert replay.receipts == (receipt,) and len(seen) == 2
+
+
+def test_runtime_accumulates_usage_across_requests(store, monkeypatch):
+    runtime = ToolRuntime(api_key="mock-key", model=DEEPSEEK_MODEL)
+    replies = iter(
+        [
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "id": "plan",
+                        "type": "function",
+                        "function": {"name": "get_study_plan", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "assistant", "content": "没有作业"},
+        ]
+    )
+
+    def fake_create(**_kwargs):
+        message = ChatCompletionMessage.model_validate(next(replies))
+        return SimpleNamespace(
+            choices=[SimpleNamespace(message=message, finish_reason="stop")],
+            usage=CompletionUsage(prompt_tokens=100, completion_tokens=20, total_tokens=120),
+        )
+
+    monkeypatch.setattr(runtime.client.chat.completions, "create", fake_create)
+    registry = ChatTools(store, NOW, time(18), 120).registry
+    answer, events = runtime.run(
+        [{"role": "user", "content": "看计划"}], registry, max_rounds=2, max_calls=2
+    )
+    assert answer == "没有作业" and [event.name for event in events] == ["get_study_plan"]
+    usage = runtime.usage
+    assert (usage.requests, usage.prompt_tokens, usage.completion_tokens) == (2, 200, 40)
 
 
 def test_model_can_choose_real_id_from_current_turn_but_cannot_guess_id(store):

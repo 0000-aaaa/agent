@@ -6,7 +6,13 @@ from typing import cast
 from urllib.parse import urlsplit
 
 from openai import APIStatusError, OpenAI, OpenAIError
-from openai.types.chat import ChatCompletionMessageParam
+from openai.types import CompletionUsage
+from openai.types.chat import (
+    ChatCompletionMessageFunctionToolCall,
+    ChatCompletionMessageParam,
+    ChatCompletionToolChoiceOptionParam,
+)
+from openai.types.shared_params import ResponseFormatJSONObject, ResponseFormatText
 
 from assignment_agent.domain.models import ToolEvent
 from assignment_agent.tools.registry import ToolRegistry
@@ -26,6 +32,21 @@ class ToolProgress:
 ProgressListener = Callable[[ToolProgress], None]
 
 
+@dataclass
+class Usage:
+    """Cumulative model usage of one runtime, across every turn it has served."""
+
+    requests: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+
+    def record(self, usage: CompletionUsage | None) -> None:
+        self.requests += 1
+        if usage is not None:
+            self.prompt_tokens += usage.prompt_tokens
+            self.completion_tokens += usage.completion_tokens
+
+
 class TurnError(ValueError):
     def __init__(self, message: str, events: list[ToolEvent]):
         super().__init__(message)
@@ -41,6 +62,7 @@ class ToolRuntime:
         )
         self.client = OpenAI(api_key=api_key, base_url=endpoint, timeout=30, max_retries=0)
         self.model = model
+        self.usage = Usage()
         self.extra_body = (
             {"thinking": {"type": "disabled"}}
             if urlsplit(endpoint).hostname == "api.deepseek.com"
@@ -62,35 +84,45 @@ class ToolRuntime:
         events: list[ToolEvent] = []
         seen_ids: set[str] = set()
         limit_message = "本轮对话的工具调用次数已达上限"
+        response_format: ResponseFormatJSONObject | ResponseFormatText = (
+            {"type": "json_object"} if json_output else {"type": "text"}
+        )
 
         for round_index in range(max_rounds + 1):
             allow_tools = round_index < max_rounds and len(events) < max_calls
+            tool_choice: ChatCompletionToolChoiceOptionParam = "auto" if allow_tools else "none"
             try:
                 result = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
                     tools=definitions,
-                    tool_choice="auto" if allow_tools else "none",
-                    response_format={"type": "json_object" if json_output else "text"},
+                    tool_choice=tool_choice,
+                    response_format=response_format,
                     extra_body=self.extra_body,
                 )
             except OpenAIError as exc:
                 status = f"（HTTP {exc.status_code}）" if isinstance(exc, APIStatusError) else ""
                 raise TurnError(f"模型调用失败{status}，请检查 API 配置或稍后重试", events) from exc
+            self.usage.record(getattr(result, "usage", None))
 
             choice = result.choices[0] if result.choices else None
             message = choice.message if choice else None
-            calls = message.tool_calls if message else None
-            if not calls:
+            if message is None or not message.tool_calls:
                 if getattr(choice, "finish_reason", None) == "length":
                     raise TurnError("模型回复提前截断", events)
                 return (message.content or "" if message else ""), tuple(events)
-            if not allow_tools or len(events) + len(calls) > max_calls:
+            if not allow_tools or len(events) + len(message.tool_calls) > max_calls:
                 raise TurnError(limit_message, events)
-            for call in calls:
-                if call.type != "function" or not call.id or call.id in seen_ids:
+            calls: list[ChatCompletionMessageFunctionToolCall] = []
+            for call in message.tool_calls:
+                if (
+                    not isinstance(call, ChatCompletionMessageFunctionToolCall)
+                    or not call.id
+                    or call.id in seen_ids
+                ):
                     raise TurnError("模型返回了无效的工具调用", events)
                 seen_ids.add(call.id)
+                calls.append(call)
 
             # Preserve provider reasoning fields when present; never show them in the UI.
             messages.append(

@@ -346,7 +346,7 @@ def main() -> None:
 
     now = datetime.now(TZ)
     intake = AssignmentAgent(parser, store)
-    if online:
+    if isinstance(parser, OnlineParser):
         render_chat(
             ChatAgent(parser, store), now, daily_start, int(daily_minutes), show_trace=show_trace
         )

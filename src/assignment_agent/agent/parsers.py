@@ -43,7 +43,7 @@ class DemoParser:
         *,
         on_tool_progress: ProgressListener | None = None,
     ) -> NoticeAnalysis:
-        fields = {}
+        fields: dict[str, str | None] = {}
         for text in (notice, clarification):
             bits = re.split(r"[；;\n]", text)
             for bit in (bit.strip() for bit in bits if bit.strip()):
@@ -55,17 +55,17 @@ class DemoParser:
                     raise ParseError("离线模式只识别示例格式，请按页面示例填写，字段用分号隔开。")
                 fields[self.labels[label.strip()]] = value.strip() or None
 
+        values: dict[str, object] = {"action": "create", **fields}
         if deadline := fields.get("deadline"):
-            fields["deadline"] = self._deadline(deadline, now)
+            values["deadline"] = self._deadline(deadline, now)
         if estimate := fields.get("estimated_minutes"):
             match = re.fullmatch(r"([0-9]{1,4})\s*(?:分钟)?", estimate)
             if not match:
                 raise ParseError("请用整数分钟填写预计耗时，例如「预计：120分钟」。")
-            fields["estimated_minutes"] = int(match[1])
+            values["estimated_minutes"] = int(match[1])
 
-        fields.setdefault("action", "create")
         try:
-            return NoticeAnalysis(NoticeFields.model_validate(fields))
+            return NoticeAnalysis(NoticeFields.model_validate(values))
         except ValidationError as exc:
             raise ParseError(
                 "请检查课程和作业名称（最多 120 字），以及预计耗时（1–2400 分钟）。"

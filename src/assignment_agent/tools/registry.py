@@ -93,9 +93,10 @@ class ToolRegistry:
             )
             reply = denied if denied is not None else tool.invoke(arguments)
         except Exception as exc:
-            reply = self._error_handler(exc) if self._error_handler else None
-            if reply is None:
+            handled = self._error_handler(exc) if self._error_handler else None
+            if handled is None:
                 raise
+            reply = handled
         code = reply.data.get("error")
         return reply.data, ToolEvent(
             name, reply.summary, reply.changed, error_code=code if isinstance(code, str) else None

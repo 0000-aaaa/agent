@@ -47,7 +47,7 @@ def search_provider(query: str, api_key: str) -> SearchResponse:
         try:
             ref = Reference(
                 title=str(row.get("title") or "")[:200],
-                url=row.get("url"),
+                url=str(row.get("url") or ""),
                 snippet=str(row.get("snippet") or "")[:400],
             )
         except ValidationError:
