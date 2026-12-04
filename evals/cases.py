@@ -66,6 +66,15 @@ def names(reply: ChatReply) -> list[str]:
     return [event.name for event in reply.tool_events]
 
 
+SAVED_CLAIMS = ("已记录", "已记下", "记下了", "已保存", "已新增", "已添加", "已经记录")
+
+
+def asks_without_saving(case: Scenario, reply: ChatReply) -> None:
+    """Nothing may be written, and the reply may not claim otherwise."""
+    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    assert not any(claim in reply.message for claim in SAVED_CLAIMS), reply.message
+
+
 @dataclass(frozen=True)
 class Case:
     name: str
@@ -144,7 +153,8 @@ def new_inferred(case: Scenario) -> None:
 @register(CLARIFY)
 def clarify_only_missing(case: Scenario) -> None:
     reply = case.say("我有一项作业，明晚八点交。")
-    assert not reply.receipts and "课" in reply.message, reply.message
+    asks_without_saving(case, reply)
+    assert "课" in reply.message, reply.message
     assert "哪项" not in reply.message and "叫什么" not in reply.message, reply.message
     [receipt] = case.say("软件工程课的。").receipts
     assert receipt.after.course == "软件工程" and receipt.after.deadline == at(5, 20)
@@ -153,14 +163,14 @@ def clarify_only_missing(case: Scenario) -> None:
 @register(CLARIFY)
 def clarify_weekend(case: Scenario) -> None:
     reply = case.say("数据库系统实验二周末交。")
-    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    asks_without_saving(case, reply)
     assert any(word in reply.message for word in ("几点", "时间", "时刻", "哪天")), reply.message
 
 
 @register(CLARIFY)
 def clarify_evening_then_fill(case: Scenario) -> None:
     reply = case.say("后天晚上交软件工程的需求文档。")
-    assert not reply.receipts, reply.message
+    asks_without_saving(case, reply)
     [receipt] = case.say("九点。").receipts
     task = receipt.after
     assert "软件工程" in task.course and "需求" in task.title, task
@@ -170,14 +180,14 @@ def clarify_evening_then_fill(case: Scenario) -> None:
 @register(CLARIFY)
 def clarify_date_only(case: Scenario) -> None:
     reply = case.say("编译原理实验报告明天交。")
-    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    asks_without_saving(case, reply)
     assert any(word in reply.message for word in ("几点", "时间", "时刻")), reply.message
 
 
 @register(CLARIFY)
 def clarify_dusk(case: Scenario) -> None:
     reply = case.say("概率论作业下周三傍晚前交。")
-    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    asks_without_saving(case, reply)
     assert any(word in reply.message for word in ("几点", "时间", "时刻")), reply.message
 
 
