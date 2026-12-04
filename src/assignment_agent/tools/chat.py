@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BeforeValidator, Field, StrictBool, StrictInt
 
-from assignment_agent.domain.clock import clock_times, compact
+from assignment_agent.domain.clock import clock_spans, clock_times, compact
 from assignment_agent.domain.models import (
     TZ,
     AssignmentContent,
@@ -93,8 +93,7 @@ class ChatTools:
         """`evidence` holds the messages a new deadline time must be quoted from."""
         self.store = store
         self.now = now
-        # Joined with a separator no message contains, so a quote cannot span two messages.
-        self.evidence = "\x00".join(compact(message) for message in evidence)
+        self.evidence = tuple((compact(message), clock_spans(message)) for message in evidence)
         self.daily_start = daily_start
         self.daily_minutes = daily_minutes
         self.observed: dict[int, Task] = {}
@@ -275,17 +274,33 @@ class ChatTools:
                 "未写入：deadline_quote 里没有用户说出的具体时刻；用户没说几点就先追问，不要自行假设",
             )
         local = deadline.astimezone(TZ)
-        if (local.hour % 12, local.minute) not in times:
+        target = (local.hour, local.minute)
+        if target not in times:
             return rejected(
                 "deadline_time_mismatch",
                 "未写入：deadline 的时刻和 deadline_quote 里用户说的时刻对不上；按用户原话填写截止时间",
             )
-        if not re.search(rf"(?<![0-9]){re.escape(text)}(?![0-9])", self.evidence):
+        pattern = re.compile(rf"(?<![0-9]){re.escape(text)}(?![0-9])")
+        matched_verbatim = False
+        for message, spans in self.evidence:
+            for occurrence in pattern.finditer(message):
+                matched_verbatim = True
+                overlapping = [
+                    span_times
+                    for start, end, span_times in spans
+                    if not (end <= occurrence.start() or start >= occurrence.end())
+                ]
+                if any(target in span_times for span_times in overlapping):
+                    return None
+        if matched_verbatim:
             return rejected(
-                "deadline_quote_not_verbatim",
-                "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
+                "deadline_time_mismatch",
+                "未写入：deadline 的时刻和原话中完整的时刻表达对不上；请按用户完整原话核对上午/下午或分钟",
             )
-        return None
+        return rejected(
+            "deadline_quote_not_verbatim",
+            "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
+        )
 
     def _change_result(self, task: Task, action: str) -> ToolResult:
         self.writes += 1

@@ -3,6 +3,7 @@ from datetime import datetime
 
 from assignment_agent.agent.parsers import NoticeParser
 from assignment_agent.agent.runtime import ProgressListener
+from assignment_agent.domain.clock import clock_times
 from assignment_agent.domain.models import TZ, Draft, NoticeFields, Preview
 from assignment_agent.storage.sqlite import TaskStore
 
@@ -27,13 +28,30 @@ class AssignmentAgent:
         if not notice.strip():
             return Preview("请先输入一条作业通知。")
         analysis = self.parser.parse(notice, clarification, now, on_tool_progress=on_tool_progress)
-        return replace(self._build_preview(analysis.fields), tool_events=analysis.tool_events)
+        times = clock_times(notice) | clock_times(clarification)
+        return replace(
+            self._build_preview(analysis.fields, evidence_times=times),
+            tool_events=analysis.tool_events,
+        )
 
-    def _build_preview(self, fields: NoticeFields) -> Preview:
+    def _build_preview(
+        self, fields: NoticeFields, *, evidence_times: set[tuple[int, int]]
+    ) -> Preview:
         if fields.action == "unknown":
             return Preview("请一次输入一项作业，并说明是新增还是改期。")
 
         course, title, deadline = fields.course, fields.title, fields.deadline
+        previous = self.store.find(course, title) if course and title else None
+        if deadline is not None:
+            local_check = deadline.astimezone(TZ)
+            keeps_clock = (
+                fields.action == "reschedule"
+                and previous is not None
+                and local_check.time() == previous.deadline.astimezone(TZ).time()
+            )
+            if not keeps_clock and (local_check.hour, local_check.minute) not in evidence_times:
+                deadline = None
+
         if course is None or title is None or deadline is None:
             missing = []
             if course is None:
@@ -45,7 +63,6 @@ class AssignmentAgent:
             return Preview(f"请补充：{'、'.join(missing)}。补充后重新解析，不会写入未确认的草稿。")
 
         local_deadline = deadline.astimezone(TZ)
-        previous = self.store.find(course, title)
         if fields.action == "create":
             if previous is not None:
                 if previous.deadline == local_deadline:

@@ -84,3 +84,41 @@ def test_conflicting_confirmation_never_adds_or_overwrites(agent):
 def test_invalid_or_vague_deadline_is_not_guessed(agent, deadline):
     preview = agent.preview(NOTICE, f"截止：{deadline}", NOW)
     assert preview.draft is None and "截止日期和具体时刻" in preview.message
+
+
+def test_preview_rejects_hallucinated_clock_time_from_parser(tmp_path):
+    from assignment_agent.domain.models import NoticeAnalysis, NoticeFields
+
+    class GuessingParser:
+        def __init__(self, fields: NoticeFields):
+            self.fields = fields
+
+        def parse(self, notice, clarification, now, *, on_tool_progress=None):
+            return NoticeAnalysis(self.fields)
+
+    store = TaskStore(tmp_path / "preview_guard.sqlite3")
+    guessed = NoticeFields(
+        action="create",
+        course="数据库系统",
+        title="实验二",
+        deadline=datetime(2026, 12, 5, 23, 59, tzinfo=TZ),
+    )
+    agent = AssignmentAgent(GuessingParser(guessed), store)
+    blocked = agent.preview("数据库系统实验二明天交", "", NOW)
+    assert blocked.draft is None and "截止日期和具体时刻" in blocked.message
+    wrong_period = agent.preview("数据库系统实验二明天早上8点交", "", NOW)
+    assert wrong_period.draft is None and "截止日期和具体时刻" in wrong_period.message
+    ok = agent.preview("数据库系统实验二明天23:59前交", "", NOW)
+    assert ok.draft is not None and ok.draft.deadline.hour == 23
+    agent.confirm(ok.draft)
+
+    moved = NoticeFields(
+        action="reschedule",
+        course="数据库系统",
+        title="实验二",
+        deadline=datetime(2026, 12, 6, 23, 59, tzinfo=TZ),
+    )
+    date_only = AssignmentAgent(GuessingParser(moved), store).preview(
+        "数据库实验二延期一天", "", NOW
+    )
+    assert date_only.draft is not None and date_only.draft.deadline.day == 6
