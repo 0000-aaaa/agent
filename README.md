@@ -44,7 +44,7 @@ python -m streamlit run app.py --server.address 127.0.0.1
 
 ## Agent 处理流程
 
-1. **接收指令**：Streamlit 将消息交给聊天 Agent；Agent 加入当前北京时间、最近对话、可用工具定义，以及命中时的领域 Skill 说明。
+1. **接收指令**：Streamlit 将消息交给聊天 Agent；Agent 加入当前北京时间、最近对话、可用工具定义，以及三项领域 Skill 的简介。
 2. **模型选择工具**：DeepSeek 理解任务、决定查询或写入，并用 Function Calling 返回工具名和参数。没有足够信息时，可以先查询或向用户提问。
 3. **程序执行并回传**：统一 `ToolRegistry` 校验参数并分发到 SQLite、排程器或 MCP。修改已有作业时，程序验证该 ID 在本轮查到，并检查记录版本；写入与回执在同一 SQLite 事务中提交。
 4. **模型按结果继续**：工具结果按 `tool_call_id` 回传。模型可以继续查、更新，再读更新后的计划，或直接给出最终答案。运行时限制工具轮数与调用次数。
@@ -52,7 +52,9 @@ python -m streamlit run app.py --server.address 127.0.0.1
 
 例如「改期后告诉我新版计划」通常会走 `find_assignment` 或 `search_assignments` → `update_assignment` → `get_study_plan`。这就是本项目的 **ReAct 风格工具循环**：模型根据每次操作的实际结果决定下一步。**Function Calling** 是传递调用的协议，**MCP** 提供课程通知和网页搜索，**Skill** 指导模型何时以及如何使用这些能力。界面用的是 **Streamlit**，不是 React。
 
-默认对话有 [8 个基础工具](design.md#在线对话的八个工具)；扩展工具按需提供。当前的三项 Skill 是课程通知导入、本周交付风险检查、联网复习资料检索。
+默认对话有 [8 个基础工具](design.md#在线对话的八个工具)；扩展工具按需提供。当前的三项 Skill 是课程通知导入、本周交付风险检查、联网复习资料检索。Skill 由模型按需加载：系统提示词只列名称和简介，模型调用 `load_skill` 后才读到完整说明并获得配套工具。是否允许导入通知、是否允许联网，仍由程序根据用户原话判断。
+
+新增或改期时，模型还要在 `deadline_quote` 里摘录用户说出截止时刻的原话。程序核对这段话确实出现在最近的对话里、并且包含具体时刻，否则拒绝写入，让模型去追问，避免它把“晚上”“周末”自行补成某个时间。
 
 ## 在线演示
 
@@ -88,10 +90,10 @@ src/assignment_agent/
     common.py                共享工具参数与作业摘要
   extensions/
     mcp/                     本地课程通知、学习资料搜索与 MCP 适配
-    skills/                  三个领域 Skill、选择器和 Markdown 说明
+    skills/                  三个领域 Skill、按需加载（router.py）和 Markdown 说明
 tests/                       核心逻辑、模型适配和页面流程测试
 evals/
-  cases.py                   42 个真实模型评测场景，分 12 个类别
+  cases.py                   48 个真实模型评测场景，分 13 个类别
   run.py / report.py         重复运行、结果保存与汇总对比
   results/                   已保存的评测记录（JSON）
 .github/workflows/ci.yml     推送时运行格式、lint、类型检查和测试
@@ -119,10 +121,11 @@ uv run mypy
 ```bash
 uv run --locked python -m evals.run --repeat 5 --label baseline    # 每个用例跑 5 次，保存到 evals/results/
 uv run --locked python -m evals.run --category 安全与越权            # 只跑一个类别；--case 可指定用例
+uv run --locked python -m evals.run --skill-routing regex --label routing-regex   # 用旧的关键词路由做对照
 uv run --locked python -m evals.report evals/results/a.json evals/results/b.json   # 按类别对比两次结果
 ```
 
-评测共 42 个用例、12 个类别，包括提示注入和越权请求。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
+评测共 48 个用例、13 个类别，包括提示注入、越权请求和换个说法的 Skill 路由。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
 
 新增或调整 Python 依赖时，先更新 `pyproject.toml` 和 `uv.lock`，再重新生成 pip 依赖：
 
