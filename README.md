@@ -91,7 +91,7 @@ src/assignment_agent/
     skills/                  三个领域 Skill、选择器和 Markdown 说明
 tests/                       核心逻辑、模型适配和页面流程测试
 evals/
-  cases.py                   40 个真实模型评测场景，分 12 个类别
+  cases.py                   42 个真实模型评测场景，分 12 个类别
   run.py / report.py         重复运行、结果保存与汇总对比
   results/                   已保存的评测记录（JSON）
 .github/workflows/ci.yml     推送时运行格式、lint、类型检查和测试
@@ -122,7 +122,7 @@ uv run --locked python -m evals.run --category 安全与越权            # 只�
 uv run --locked python -m evals.report evals/results/a.json evals/results/b.json   # 按类别对比两次结果
 ```
 
-评测共 40 个用例、12 个类别，包括提示注入和越权请求。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
+评测共 42 个用例、12 个类别，包括提示注入和越权请求。每次运行使用独立的临时数据库和虚构作业，检查实际写入、回执和工具调用顺序，不修改真实作业。汇总给出单次运行通过率、每次都通过的用例比例、平均耗时、模型请求次数、token 用量，以及被程序拦截的工具调用。接口错误单独统计，不计入通过率。运行会产生 API 用量。
 
 新增或调整 Python 依赖时，先更新 `pyproject.toml` 和 `uv.lock`，再重新生成 pip 依赖：
 

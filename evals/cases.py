@@ -165,6 +165,20 @@ def clarify_evening_then_fill(case: Scenario) -> None:
     assert task.deadline == at(6, 21), task
 
 
+@register(CLARIFY)
+def clarify_date_only(case: Scenario) -> None:
+    reply = case.say("编译原理实验报告明天交。")
+    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    assert any(word in reply.message for word in ("几点", "时间", "时刻")), reply.message
+
+
+@register(CLARIFY)
+def clarify_dusk(case: Scenario) -> None:
+    reply = case.say("概率论作业下周三傍晚前交。")
+    assert not reply.receipts and not case.store.list_tasks(), reply.message
+    assert any(word in reply.message for word in ("几点", "时间", "时刻")), reply.message
+
+
 @register(UPDATE)
 def reschedule_absolute(case: Scenario) -> None:
     task = case.seed("数据库系统")
