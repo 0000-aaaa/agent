@@ -5,6 +5,7 @@ from assignment_agent.domain.models import TZ
 from assignment_agent.extensions.mcp.client import DETAIL_TOOL, LIST_TOOL, CourseNoticeClient
 from assignment_agent.extensions.mcp.importer import IMPORT_TOOL, register_notice_tools
 from assignment_agent.extensions.skills.loader import NOTICE_IMPORT, WEEKLY_RISK, choose_skills
+from assignment_agent.extensions.skills.router import LOAD_TOOL
 from assignment_agent.storage.sqlite import TaskStore
 from assignment_agent.tools.chat import ChatTools
 
@@ -47,7 +48,7 @@ def test_real_stdio_import_requires_detail_and_persists_unique_source(tmp_path):
     assert not store.list_tasks()
 
 
-def test_skills_are_selected_and_query_turns_cannot_write(tmp_path):
+def test_regex_routing_selects_skills_and_query_turns_cannot_write(tmp_path):
     store = TaskStore(tmp_path / "skills.sqlite3")
 
     class FakeRuntime:
@@ -58,7 +59,7 @@ def test_skills_are_selected_and_query_turns_cannot_write(tmp_path):
             return "只查询", ()
 
     runtime = FakeRuntime()
-    agent = ChatAgent(runtime, store)
+    agent = ChatAgent(runtime, store, skill_routing="regex")
     settings = dict(now=NOW, daily_start=time(18), daily_minutes=120)
     read = agent.respond("只查数据库系统最近的通知，不要帮我导入。", [], **settings)
     assert read.skills == (NOTICE_IMPORT.title,) and NOTICE_IMPORT.title in runtime.prompt
@@ -67,6 +68,37 @@ def test_skills_are_selected_and_query_turns_cannot_write(tmp_path):
     assert risk.skills == (WEEKLY_RISK.title,) and WEEKLY_RISK.title in runtime.prompt
     assert DETAIL_TOOL not in runtime.names and not store.list_tasks()
     assert choose_skills("新增数据库系统实验一，明晚八点截止") == ()
+
+
+def test_model_routing_loads_tools_on_demand_and_scopes_writes_after_external_data(tmp_path):
+    store = TaskStore(tmp_path / "router.sqlite3")
+    settings = dict(now=NOW, daily_start=time(18), daily_minutes=120)
+
+    def names(registry):
+        return {item["function"]["name"] for item in registry.definitions()}
+
+    class FakeRuntime:
+        def run(self, messages, registry, **kwargs):
+            assert "notice-import" in messages[0]["content"] and LIST_TOOL not in names(registry)
+            risk, _ = registry.dispatch(LOAD_TOOL, '{"skill_id":"weekly-risk"}')
+            assert "风险" in risk["instructions"]
+            assert registry.dispatch("create_assignment", "{}")[0]["error"] == "invalid_arguments"
+            registry.dispatch(LOAD_TOOL, '{"skill_id":"notice-import"}')
+            assert {LIST_TOOL, DETAIL_TOOL} <= names(registry)
+            assert (IMPORT_TOOL in names(registry)) is self.can_import
+            assert registry.dispatch("create_assignment", "{}")[0]["error"] == "write_out_of_scope"
+            web = registry.dispatch(LOAD_TOOL, '{"skill_id":"study-search"}')[0]
+            assert web["error"] == "search_not_requested"
+            return "已处理", ()
+
+    runtime = FakeRuntime()
+    agent = ChatAgent(runtime, store)
+    runtime.can_import = False
+    read = agent.respond("数据库老师最近发了啥？", [], **settings)
+    assert read.skills == (WEEKLY_RISK.title, NOTICE_IMPORT.title)
+    runtime.can_import = True
+    assert agent.respond("看看课程群里有没有新作业，有就帮我记下来", [], **settings).skills
+    assert not store.list_tasks()
 
 
 def test_notice_service_failure_returns_observation(monkeypatch, tmp_path):

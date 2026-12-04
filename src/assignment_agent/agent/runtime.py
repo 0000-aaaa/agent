@@ -80,7 +80,6 @@ class ToolRuntime:
         on_tool_progress: ProgressListener | None = None,
     ) -> tuple[str, tuple[ToolEvent, ...]]:
         messages = list(messages)
-        definitions = registry.definitions()
         events: list[ToolEvent] = []
         seen_ids: set[str] = set()
         limit_message = "本轮对话的工具调用次数已达上限"
@@ -95,7 +94,8 @@ class ToolRuntime:
                 result = self.client.chat.completions.create(
                     model=self.model,
                     messages=messages,
-                    tools=definitions,
+                    # Re-read each round: a tool call may register more tools (see load_skill).
+                    tools=registry.definitions(),
                     tool_choice=tool_choice,
                     response_format=response_format,
                     extra_body=self.extra_body,

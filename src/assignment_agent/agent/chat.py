@@ -1,5 +1,7 @@
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, time
+from typing import Literal
 from uuid import uuid4
 
 from openai.types.chat import ChatCompletionMessageParam
@@ -18,9 +20,11 @@ from assignment_agent.extensions.mcp.web_search import (
 from assignment_agent.extensions.skills.loader import (
     NOTICE_IMPORT,
     STUDY_SEARCH,
+    Skill,
     choose_skills,
     permits_notice_import,
 )
+from assignment_agent.extensions.skills.router import SkillRouter, catalog
 from assignment_agent.extensions.skills.study_intent import (
     content_instruction_header,
     permits_content_edit,
@@ -98,10 +102,18 @@ def has_pending_content_edit(previous: ChatTurn | None) -> bool:
     )
 
 
+SkillRouting = Literal["model", "regex"]
+
+
 class ChatAgent:
-    def __init__(self, runtime: ToolRuntime, store: TaskStore):
+    """`skill_routing="regex"` keeps the earlier keyword routing for comparison runs."""
+
+    def __init__(
+        self, runtime: ToolRuntime, store: TaskStore, *, skill_routing: SkillRouting = "model"
+    ):
         self.runtime = runtime
         self.store = store
+        self.skill_routing = skill_routing
 
     def respond(
         self,
@@ -125,19 +137,20 @@ class ChatAgent:
         content_edit = permits_content_edit(header)
         command = header if content_edit else message
         study_search = requests_study_search(command)
-        skills = (STUDY_SEARCH,) if study_search else choose_skills(command)
-        pending_content = not (skills or content_edit) and has_pending_content_edit(
+        can_import = permits_notice_import(message)
+        skills: tuple[Skill, ...] = ()
+        if self.skill_routing == "regex":
+            skills = (STUDY_SEARCH,) if study_search else choose_skills(command)
+            can_import = can_import and NOTICE_IMPORT in skills
+        pending_content = not (skills or study_search or content_edit) and has_pending_content_edit(
             history[-1] if history else None
         )
-        using_notices = NOTICE_IMPORT in skills
-        can_import = using_notices and permits_notice_import(message)
-        active_skills = tuple(skill.title for skill in skills)
-        skill_context = (
-            "\n\n本轮启用以下应用内技能（仅作用于本轮）：\n"
-            + "\n\n".join(skill.instructions() for skill in skills)
-            if skills
-            else ""
-        )
+        if skills:
+            skill_context = "\n\n本轮启用以下应用内技能（仅作用于本轮）：\n" + "\n\n".join(
+                skill.instructions() for skill in skills
+            )
+        else:
+            skill_context = catalog() if self.skill_routing == "model" else ""
         if pending_content:
             skill_context += (
                 "\n上一轮有一条尚未完成的内容编辑。只有当前消息明确选定上一轮待确认的作业，"
@@ -181,17 +194,21 @@ class ChatAgent:
             undo_allowed=undo,
             undo_expected_id=undo_expected,
             allowed_writes=(
-                frozenset({IMPORT_TOOL}) if can_import else frozenset() if skills else None
+                (frozenset({IMPORT_TOOL}) if can_import else frozenset()) if skills else None
             ),
             allow_content_edit=content_edit,
             pending_content_edit=pending_content,
             evidence="\n".join(evidence),
         )
         web = StudyWebTools(tools.observed, configured_search_key()) if study_search else None
-        if web:
-            web.register(tools.registry)
-        if using_notices:
-            register_notice_tools(tools, CourseNoticeClient(now), can_import=can_import)
+        used: Sequence[Skill] = skills
+        if self.skill_routing == "model":
+            used = SkillRouter(tools, now, can_import=can_import, web=web).loaded
+        else:
+            if web:
+                web.register(tools.registry)
+            if NOTICE_IMPORT in skills:
+                register_notice_tools(tools, CourseNoticeClient(now), can_import=can_import)
         try:
             answer, events = self.runtime.run(
                 messages,
@@ -201,6 +218,7 @@ class ChatAgent:
                 on_tool_progress=on_tool_progress,
             )
         except TurnError as exc:
+            active_skills = tuple(skill.title for skill in used)
             if web and web.task and not web.task.content:
                 return ChatReply(
                     web.missing_content_message(web.task), exc.events, skills=active_skills
@@ -210,6 +228,7 @@ class ChatAgent:
                 skills=active_skills,
                 references=web.results if web else (),
             )
+        active_skills = tuple(skill.title for skill in used)
         receipts = self._receipts(request_id)
         if web:
             if web.task and not web.task.content:

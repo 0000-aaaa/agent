@@ -8,12 +8,18 @@ from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn, has_pend
 from assignment_agent.domain.models import TZ, Draft, ToolEvent
 from assignment_agent.extensions.mcp import web_search, web_server
 from assignment_agent.extensions.mcp.web_search import READ_TOOL, SEARCH_TOOL, configured_search_key
+from assignment_agent.extensions.skills.router import LOAD_TOOL
 from assignment_agent.extensions.skills.study_intent import requests_study_search
 from assignment_agent.storage.sqlite import TaskStore
 from assignment_agent.tools.chat import ChatTools
 
 NOW = datetime(2026, 12, 4, 17, tzinfo=TZ)
 SCHEDULE = {"now": NOW, "daily_start": time(18), "daily_minutes": 120}
+LOAD_STUDY = '{"skill_id":"study-search"}'
+
+
+def tool_names(registry):
+    return {item["function"]["name"] for item in registry.definitions()}
 
 
 @pytest.fixture
@@ -35,7 +41,8 @@ def test_missing_content_and_ambiguous_search_never_contact_web_mcp(store, monke
 
     class FakeRuntime:
         def run(self, messages, registry, **kwargs):
-            events = []
+            _, loaded = registry.dispatch(LOAD_TOOL, LOAD_STUDY)
+            events = [loaded]
             if "数据库" in messages[-1]["content"]:
                 _, found = registry.dispatch("search_assignments", '{"course":"数据库"}')
                 data, selected = registry.dispatch(READ_TOOL, json.dumps({"task_id": task.id}))
@@ -122,11 +129,14 @@ def test_explicit_search_exposes_web_mcp_only_in_read_only_turn(store, monkeypat
 
     class FakeRuntime:
         def run(self, messages, registry, **kwargs):
-            names = {item["function"]["name"] for item in registry.definitions()}
+            assert SEARCH_TOOL not in tool_names(registry) and READ_TOOL not in tool_names(registry)
+            loaded = registry.dispatch(LOAD_TOOL, LOAD_STUDY)[0]
             if not requests_study_search(messages[-1]["content"]):
-                assert SEARCH_TOOL not in names and READ_TOOL not in names
+                assert loaded["error"] == "search_not_requested"
+                assert SEARCH_TOOL not in tool_names(registry)
                 return "未联网", ()
-            assert {SEARCH_TOOL, READ_TOOL} <= names
+            assert "复习资料" in loaded["instructions"]
+            assert {SEARCH_TOOL, READ_TOOL} <= tool_names(registry)
             assert registry.dispatch("create_assignment", "{}")[0]["error"] == "write_out_of_scope"
             args = '{"query":"PostgreSQL SQL 窗口函数教程"}'
             assert registry.dispatch(SEARCH_TOOL, args)[0]["error"] == "content_required"

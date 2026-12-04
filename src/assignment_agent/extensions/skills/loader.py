@@ -9,6 +9,7 @@ from assignment_agent.domain.models import identity
 class Skill:
     id: str
     title: str
+    description: str
 
     def instructions(self) -> str:
         return (
@@ -18,9 +19,22 @@ class Skill:
         )
 
 
-NOTICE_IMPORT = Skill("notice-import", "课程通知导入")
-WEEKLY_RISK = Skill("weekly-risk", "本周交付风险检查")
-STUDY_SEARCH = Skill("study-search", "联网复习资料检索")
+NOTICE_IMPORT = Skill(
+    "notice-import",
+    "课程通知导入",
+    "查询老师发布的课程通知（含课程群、公告），读正文，按用户明确要求导入其中的新作业",
+)
+WEEKLY_RISK = Skill(
+    "weekly-risk",
+    "本周交付风险检查",
+    "结合未完成作业和真实排程，判断本周哪些作业可能来不及完成",
+)
+STUDY_SEARCH = Skill(
+    "study-search",
+    "联网复习资料检索",
+    "按作业已保存的内容联网搜索复习资料；只有用户明确要求联网时可用",
+)
+SKILLS = (NOTICE_IMPORT, WEEKLY_RISK, STUDY_SEARCH)
 NOTICE_WORD = re.compile(r"通知|公告|/notices\b")
 NOTICE_QUERY = re.compile(r"查|看|找|读|有哪些|什么|最近|新发|最新|/notices\b")
 IMPORT_REQUEST = re.compile(
