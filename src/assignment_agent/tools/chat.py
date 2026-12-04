@@ -1,18 +1,20 @@
 import re
 import sqlite3
+from collections.abc import Sequence
 from datetime import datetime, time
 from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BeforeValidator, Field, StrictBool, StrictInt
 
+from assignment_agent.domain.clock import clock_times, compact
 from assignment_agent.domain.models import (
+    TZ,
     AssignmentContent,
     Draft,
     Minutes,
     NoticeSource,
     Task,
     TaskText,
-    identity,
     require_iso_datetime,
 )
 from assignment_agent.domain.planner import build_plan
@@ -28,9 +30,6 @@ from assignment_agent.tools.registry import ToolRegistry, ToolResult, rejected
 Deadline = Annotated[AwareDatetime, BeforeValidator(require_iso_datetime)]
 PAGE_SIZE = 8
 PLAN_LIMIT = 12
-CLOCK_TIME = re.compile(
-    r"[0-9]{1,2}\s*(?::[0-9]{2}|点|时|am|pm)|[零〇一二两三四五六七八九十]{1,3}\s*[点时]|中午|正午|午夜"
-)
 DEADLINE_QUOTE = "原样摘录用户给出截止时刻的原话，例如“明晚八点”“23:59 前”"
 
 
@@ -60,6 +59,11 @@ class UpdateArgs(IdArgs):
     resume_content_edit: StrictBool = False
 
 
+def same_clock(a: datetime, b: datetime) -> bool:
+    """A date-only move such as “延期一天” keeps the time of day, so nothing new is invented."""
+    return a.astimezone(TZ).time() == b.astimezone(TZ).time()
+
+
 def describe_task(task: Task) -> dict[str, object]:
     return {
         **task_details(task),
@@ -84,12 +88,13 @@ class ChatTools:
         allowed_writes: frozenset[str] | None = None,
         allow_content_edit: bool = False,
         pending_content_edit: bool = False,
-        evidence: str = "",
+        evidence: Sequence[str] = (),
     ):
-        """`evidence` is the conversation text a new deadline time must be quoted from."""
+        """`evidence` holds the messages a new deadline time must be quoted from."""
         self.store = store
         self.now = now
-        self.evidence = identity(evidence)
+        # Joined with a separator no message contains, so a quote cannot span two messages.
+        self.evidence = "\x00".join(compact(message) for message in evidence)
         self.daily_start = daily_start
         self.daily_minutes = daily_minutes
         self.observed: dict[int, Task] = {}
@@ -261,14 +266,21 @@ class ChatTools:
             return rejected("archived", "作业已在回收区，请先恢复")
         return task
 
-    def _unquoted_deadline(self, quote: str | None) -> ToolResult | None:
-        text = identity(quote or "")
-        if not CLOCK_TIME.search(text):
+    def _unquoted_deadline(self, quote: str | None, deadline: datetime) -> ToolResult | None:
+        text = compact(quote or "")
+        times = clock_times(text)
+        if not times:
             return rejected(
                 "deadline_time_unconfirmed",
                 "未写入：deadline_quote 里没有用户说出的具体时刻；用户没说几点就先追问，不要自行假设",
             )
-        if text not in self.evidence:
+        local = deadline.astimezone(TZ)
+        if (local.hour % 12, local.minute) not in times:
+            return rejected(
+                "deadline_time_mismatch",
+                "未写入：deadline 的时刻和 deadline_quote 里用户说的时刻对不上；按用户原话填写截止时间",
+            )
+        if not re.search(rf"(?<![0-9]){re.escape(text)}(?![0-9])", self.evidence):
             return rejected(
                 "deadline_quote_not_verbatim",
                 "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
@@ -285,7 +297,7 @@ class ChatTools:
         )
 
     def create_assignment(self, args: CreateArgs) -> ToolResult:
-        if denied := self._unquoted_deadline(args.deadline_quote):
+        if denied := self._unquoted_deadline(args.deadline_quote, args.deadline):
             return denied
         content = normalize_content(args.content)
         if content is not None and not self.allow_content_edit:
@@ -334,8 +346,9 @@ class ChatTools:
                 return rejected("content_not_requested", "未收到明确作业内容修改指令，未写入")
             patch["content"] = content
         patch = {key: value for key, value in patch.items() if getattr(task, key) != value}
-        if "deadline" in patch and (denied := self._unquoted_deadline(args.deadline_quote)):
-            return denied
+        if (deadline := patch.get("deadline")) and not same_clock(deadline, task.deadline):
+            if denied := self._unquoted_deadline(args.deadline_quote, deadline):
+                return denied
         if not patch:
             return ToolResult(
                 {"assignment": describe_task(task), "changed": False}, "没有需要修改的字段"

@@ -1,3 +1,4 @@
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, time
@@ -8,7 +9,7 @@ from openai.types.chat import ChatCompletionMessageParam
 
 from assignment_agent.agent.prompts import NEW_ASSIGNMENT_DEFAULTS
 from assignment_agent.agent.runtime import ProgressListener, ToolRuntime, TurnError
-from assignment_agent.domain.models import TZ, ToolEvent
+from assignment_agent.domain.models import TZ, ToolEvent, identity
 from assignment_agent.domain.undo import requests_undo
 from assignment_agent.extensions.mcp.client import CourseNoticeClient
 from assignment_agent.extensions.mcp.importer import IMPORT_TOOL, register_notice_tools
@@ -37,6 +38,9 @@ from assignment_agent.tools.chat import ChatTools
 HISTORY_TURNS = 4
 MAX_TOOL_ROUNDS = 6
 MAX_TOOL_CALLS = 12
+AGREEMENT = re.compile(
+    r"(?:(?:好的?|对的?|是的?|可以|行|嗯+|没错|没问题|就这样|就按这个|确认|ok|okay)[\s。！!，,~]*)+"
+)
 
 PROMPT = f"""你是能直接操作本地作业库的课程作业管家 Agent，请用自然、简洁的中文回答。
 使用最新用户消息理解当前目的；历史用于理解引用和补全同一项任务，不重复已执行的旧动作。
@@ -86,6 +90,12 @@ class ChatReply:
 class ChatTurn:
     user: str
     reply: ChatReply
+
+
+def accepts_proposal(message: str, previous: ChatReply) -> bool:
+    """A plain “好/可以/对” adopts what the assistant proposed, unless it may echo outside content."""
+    external = {NOTICE_IMPORT.title, STUDY_SEARCH.title} & set(previous.skills)
+    return not external and bool(AGREEMENT.fullmatch(identity(message)))
 
 
 def has_pending_content_edit(previous: ChatTurn | None) -> bool:
@@ -181,9 +191,8 @@ class ChatAgent:
         if undo and previous and any(word in message for word in ("刚才", "上一步", "上一条")):
             if previous[-1].undo_of is None:
                 undo_expected = previous[-1].id
-        # A time the assistant proposed last turn counts once the user replies to it.
         evidence = [turn.user for turn in history[-HISTORY_TURNS:]] + [message]
-        if history:
+        if history and accepts_proposal(message, history[-1].reply):
             evidence.append(history[-1].reply.message)
         tools = ChatTools(
             self.store,
@@ -198,7 +207,7 @@ class ChatAgent:
             ),
             allow_content_edit=content_edit,
             pending_content_edit=pending_content,
-            evidence="\n".join(evidence),
+            evidence=evidence,
         )
         web = StudyWebTools(tools.observed, configured_search_key()) if study_search else None
         used: Sequence[Skill] = skills

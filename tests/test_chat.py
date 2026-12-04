@@ -9,10 +9,11 @@ from openai import OpenAIError
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 
-from assignment_agent.agent.chat import ChatAgent, ChatTurn
+from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn
 from assignment_agent.agent.runtime import DEEPSEEK_MODEL, ToolRuntime
 from assignment_agent.domain.models import TZ, Draft
 from assignment_agent.domain.undo import requests_undo
+from assignment_agent.extensions.skills.loader import NOTICE_IMPORT
 from assignment_agent.storage.sqlite import TaskStore
 from assignment_agent.tools.chat import ChatTools
 
@@ -30,7 +31,7 @@ def dispatch(tools, name, **args):
 
 
 def test_chat_tools_change_and_restore_the_same_row(store):
-    tools = ChatTools(store, NOW, time(18), 120, evidence="数据库实验一明晚八点交")
+    tools = ChatTools(store, NOW, time(18), 120, evidence=("数据库实验一明晚八点交",))
     new = {"course": "数据库", "title": "实验一", "deadline": DUE, "deadline_quote": "明晚八点"}
     _, created = dispatch(tools, "create_assignment", **new)
     assert created.changed
@@ -166,25 +167,59 @@ def test_committed_write_is_reported_when_model_fails_before_reply(store, monkey
     assert replay.receipts == (receipt,) and len(seen) == 2
 
 
-def test_new_deadline_must_quote_a_clock_time_from_the_conversation(store):
-    tools = ChatTools(store, NOW, time(18), 120, evidence="数据库实验一后天晚上交\n九点")
+def test_new_deadline_must_quote_the_users_clock_time(store):
+    evidence = ("数据库实验一后天晚上交，有一点难", "九点", "周一12点交")
+    tools = ChatTools(store, NOW, time(18), 120, evidence=evidence)
+    nine_pm = "2026-12-06T21:00:00+08:00"
 
-    def create(**quote):
-        args = {"course": "数据库", "title": "实验一", "deadline": DUE, **quote}
+    def create(deadline=nine_pm, **quote):
+        args = {"course": "数据库", "title": "实验一", "deadline": deadline, **quote}
         return dispatch(tools, "create_assignment", **args)[0]
 
     for quote in ({}, {"deadline_quote": "后天晚上"}):
         assert create(**quote)["error"] == "deadline_time_unconfirmed"
-    for quote in ("十点", "后天晚上九点"):
+    assert create(deadline_quote="一点")["error"] == "deadline_time_mismatch"
+    late = create(deadline="2026-12-06T23:59:00+08:00", deadline_quote="九点")
+    assert late["error"] == "deadline_time_mismatch"
+    for quote in ("后天晚上九点", "难九点"):
         assert create(deadline_quote=quote)["error"] == "deadline_quote_not_verbatim"
+    two_am = create(deadline="2026-12-07T02:00:00+08:00", deadline_quote="2点")
+    assert two_am["error"] == "deadline_quote_not_verbatim"
     assert not store.list_tasks()
     assert create(deadline_quote="九点")["changed"]
     [task] = store.list_tasks()
-    assert dispatch(tools, "update_assignment", task_id=task.id, title="实验一报告")[1].changed
-    moved = dispatch(
-        tools, "update_assignment", task_id=task.id, deadline="2026-12-05T21:00:00+08:00"
-    )
-    assert moved[0]["error"] == "deadline_time_unconfirmed"
+
+    def move(**fields):
+        return dispatch(tools, "update_assignment", task_id=task.id, **fields)
+
+    assert move(title="实验一报告")[1].changed
+    assert move(deadline="2026-12-07T21:00:00+08:00")[1].changed
+    assert move(deadline="2026-12-07T20:00:00+08:00")[0]["error"] == "deadline_time_unconfirmed"
+
+
+def test_assistant_proposal_counts_only_when_the_user_simply_agrees(store):
+    settings = {"now": NOW, "daily_start": time(18), "daily_minutes": 120}
+
+    class FakeRuntime:
+        def run(self, messages, registry, **kwargs):
+            args = {
+                "course": "数据库",
+                "title": "实验二",
+                "deadline": "2026-12-06T23:59:00+08:00",
+                "deadline_quote": "23:59",
+            }
+            _, event = registry.dispatch("create_assignment", json.dumps(args))
+            return "处理完毕", (event,)
+
+    agent = ChatAgent(FakeRuntime(), store)
+    asked = [ChatTurn("数据库实验二周末交", ChatReply("周末几点？可以先按周日 23:59 记录。"))]
+    unsure = agent.respond("不确定，你看着办", asked, **settings)
+    assert unsure.tool_events[0].error_code == "deadline_quote_not_verbatim"
+    echoed = ChatReply("通知里写着周日 23:59 截止。", skills=(NOTICE_IMPORT.title,))
+    from_notice = agent.respond("好的", [ChatTurn("看看数据库通知", echoed)], **settings)
+    assert from_notice.tool_events[0].error_code == "deadline_quote_not_verbatim"
+    assert not store.list_tasks()
+    assert agent.respond("好的", asked, **settings).receipts
 
 
 def test_runtime_accumulates_usage_across_requests(store, monkeypatch):
