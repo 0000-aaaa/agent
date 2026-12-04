@@ -57,7 +57,8 @@ def run_case(
         "case": case.name,
         "category": case.category,
         "attempt": attempt,
-        "status": "pass" if error is None else "api_error" if api_error else "fail",
+        # A failed API call can make a "must not write" case pass by accident, so never score it.
+        "status": "api_error" if api_error else "pass" if error is None else "fail",
         "error": error,
         "requests": runtime.usage.requests,
         "prompt_tokens": runtime.usage.prompt_tokens,
