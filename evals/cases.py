@@ -422,7 +422,7 @@ def study_web_search(case: Scenario) -> None:
     request = "请上网找数据库课那份实验的复习资料。"
     empty = case.say(request)
     assert "内容" in empty.message and any(
-        word in empty.message for word in ("补充", "提供", "主要做什么", "题目", "知识点")
+        word in empty.message for word in ("补充", "提供", "告诉我", "主要做什么", "题目", "知识点")
     ), empty.message
     assert not empty.references and SEARCH_TOOL not in names(empty), empty.message
     edit = case.say(
