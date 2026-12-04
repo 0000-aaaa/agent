@@ -36,11 +36,13 @@ class SkillRouter:
         *,
         can_import: bool,
         web: StudyWebTools | None,
+        web_pending_only: bool = False,
     ):
         self.tools = tools
         self.now = now
         self.can_import = can_import
         self.web = web
+        self.web_pending_only = web_pending_only
         self.loaded: list[Skill] = []
         tools.registry.register(
             LOAD_TOOL,
@@ -56,7 +58,7 @@ class SkillRouter:
         if skill in self.loaded:
             return ToolResult({"skill_id": skill.id, "loaded": True}, f"技能已加载：{skill.title}")
         if skill == STUDY_SEARCH:
-            if self.web is None:
+            if self.web is None or (self.web_pending_only and NOTICE_IMPORT in self.loaded):
                 return rejected(
                     "search_not_requested", "用户没有明确要求联网检索，未加载；需要用户明确说明"
                 )

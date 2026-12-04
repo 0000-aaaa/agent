@@ -67,6 +67,7 @@ def test_missing_content_and_ambiguous_search_never_contact_web_mcp(store, monke
         "/study #1",
         "根据 #1 的作业内容查找复习资料",
         "请帮我找 #1 的官方文档",
+        "帮我找 Bob's 课程里关于搜索资料的文档，也看看 Alice's",
     ],
 )
 def test_explicit_intent(message):
@@ -80,6 +81,9 @@ def test_explicit_intent(message):
         "不要上网找 #1 的复习资料",
         "我不想联网搜索复习资料",
         "老师说「上网找 #1 的复习资料」",
+        "老师说'上网找 #1 的复习资料'，这是什么意思",
+        "看下 Bob's 作业，不要上网搜索，只看 Alice's 笔记，上网找复习资料",
+        "能不能联网？我只是查一下作业",
         "如何上网找复习资料？",
         "看看 #1 的作业内容",
     ],
@@ -261,3 +265,155 @@ def test_followup_cannot_inherit_already_committed_content_change(store):
         json.dumps({"task_id": one.id, "content": "误写", "resume_content_edit": True}),
     )
     assert data["error"] == "no_pending_content_edit"
+
+
+def test_pending_study_search_carries_over_after_disambiguation_and_respects_cancel(
+    store, monkeypatch
+):
+    first = insert(store, content="复习 PostgreSQL 窗口函数")
+    store.save(Draft("create", "计算机网络", "实验一", NOW, 60, content="TCP 拥塞控制"))
+    monkeypatch.setenv("WEB_SEARCH_API_KEY", "fake-search-key")
+
+    async def call(params, name, args, **kwargs):
+        return {
+            "results": [{"title": "PostgreSQL Docs", "url": "https://www.postgresql.org/docs/"}]
+        }
+
+    monkeypatch.setattr(web_search, "call_stdio_tool", call)
+
+    class FakeRuntime:
+        def run(self, messages, registry, **kwargs):
+            user_text = messages[-1]["content"]
+            if user_text == "上网找实验一的复习资料":
+                _, loaded = registry.dispatch(LOAD_TOOL, LOAD_STUDY)
+                _, searched = registry.dispatch("search_assignments", '{"keyword":"实验一"}')
+                return "是数据库系统还是计算机网络的实验一？", (loaded, searched)
+            if user_text == "数据库那份":
+                assert "尚未完成的联网复习资料检索" in messages[0]["content"]
+                _, loaded = registry.dispatch(LOAD_TOOL, LOAD_STUDY)
+                registry.dispatch("search_assignments", '{"course":"数据库"}')
+                _, read = registry.dispatch(READ_TOOL, json.dumps({"task_id": first.id}))
+                _, searched = registry.dispatch(SEARCH_TOOL, '{"query":"PostgreSQL 窗口函数"}')
+                return "资料 1 可供复习。", (loaded, read, searched)
+            _, plan = registry.dispatch("get_study_plan", "{}")
+            return "以下是你的计划。", (plan,)
+
+    agent = ChatAgent(FakeRuntime(), store)
+    first_reply = agent.respond("上网找实验一的复习资料", [], **SCHEDULE)
+    turn1 = ChatTurn("上网找实验一的复习资料", first_reply)
+    followup = agent.respond("数据库那份", [turn1], **SCHEDULE)
+    assert followup.references and followup.references[0].url == "https://www.postgresql.org/docs/"
+
+    topic_change = agent.respond("算了，看看我的学习计划", [turn1], **SCHEDULE)
+    assert not topic_change.references and "本轮没有联网" not in topic_change.message
+
+    # Switching to notices or loading another skill on a direct search request keeps boundaries tight.
+    class PivotRuntime:
+        def run(self, messages, registry, **kwargs):
+            if "通知" in messages[-1]["content"]:
+                registry.dispatch(LOAD_TOOL, '{"skill_id":"notice-import"}')
+                blocked = registry.dispatch(LOAD_TOOL, LOAD_STUDY)[0]
+                assert blocked["error"] == "search_not_requested"
+                return "已查通知。", ()
+            registry.dispatch(LOAD_TOOL, '{"skill_id":"weekly-risk"}')
+            return "本周风险较低。", ()
+
+    ChatAgent(PivotRuntime(), store).respond("算了，查计算机网络最近的通知", [turn1], **SCHEDULE)
+    skipped = ChatAgent(PivotRuntime(), store).respond(
+        "上网找数据库实验的复习资料，顺便看看这周有没有风险", [], **SCHEDULE
+    )
+    assert skipped.message.startswith("本轮没有联网。")
+
+    from assignment_agent.extensions.skills.study_intent import permits_content_edit
+
+    assert permits_content_edit("不要删除；把作业内容设为复习SQL")
+
+    missing_turn = ChatTurn(
+        "上网找数据库实验一的复习资料",
+        ChatReply(
+            "请先补充内容",
+            (
+                ToolEvent("search_assignments", "返回 1 项"),
+                ToolEvent(READ_TOOL, "缺少内容", error_code="content_required"),
+            ),
+        ),
+    )
+    from assignment_agent.agent.chat import has_pending_study_search
+
+    assert not has_pending_study_search(missing_turn)
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        "http://localhost/admin",
+        "http://127.0.0.1:8080/secret",
+        "http://127.1/admin",
+        "http://0177.0.0.1/admin",
+        "http://0x7f.0.0.1/admin",
+        "http://169.254.169.254/latest/meta-data",
+        "http://169.254.43518/latest/meta-data",
+        "http://192.168.1.1/router",
+        "http://[::1]/local",
+        "http://[::ffff:127.0.0.1]/local",
+        "http://[64:ff9b::127.0.0.1]/admin",
+        "http://224.0.0.1/",
+        "http://127.0.0.1\\example.com/admin",
+        "http://example.com:99999/bad-port",
+        "http://example.com/\x7fdel",
+        "http://foo..bar/empty-label",
+        "http://metadata.google.internal/computeMetadata/v1/",
+        "http://localhost.localdomain/local",
+        "http://router.home.arpa/",
+        "http://[2606:4700:4700::1111%25eth0]/",
+        "http://example.com../",
+        "http://example.com:0/",
+        "http://intranet/docs",
+    ],
+)
+def test_private_and_loopback_urls_are_rejected(bad_url):
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        web_search.Reference(title="Bad", url=bad_url)
+
+
+def test_web_search_provider_handles_http_network_and_format_errors(monkeypatch):
+    def http_error(url, **kwargs):
+        req = httpx.Request("POST", url)
+        return httpx.Response(503, request=req)
+
+    monkeypatch.setattr(web_server.httpx, "post", http_error)
+    assert "HTTP 503" in (web_server.search_provider("SQL", "key").error or "")
+
+    def network_error(url, **kwargs):
+        raise httpx.ConnectTimeout("timeout")
+
+    monkeypatch.setattr(web_server.httpx, "post", network_error)
+    assert "未能返回结果" in (web_server.search_provider("SQL", "key").error or "")
+
+    def bad_format(url, **kwargs):
+        return httpx.Response(200, request=httpx.Request("POST", url), json={"unexpected": 1})
+
+    monkeypatch.setattr(web_server.httpx, "post", bad_format)
+    assert "未知格式" in (web_server.search_provider("SQL", "key").error or "")
+
+
+def test_real_web_mcp_stdio_roundtrip_without_external_network():
+    import asyncio
+    import sys
+
+    from mcp import StdioServerParameters
+
+    from assignment_agent.extensions.mcp.transport import call_stdio_tool
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "assignment_agent.extensions.mcp.web_server"],
+        env={web_search.API_KEY_ENV: ""},
+    )
+    payload = asyncio.run(
+        call_stdio_tool(params, "search_learning_resources", {"query": "SQL"}, timeout=8)
+    )
+    response = web_search.SearchResponse.model_validate(payload)
+    assert response.results == [] and response.error is not None

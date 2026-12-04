@@ -1,5 +1,7 @@
 import asyncio
+import ipaddress
 import os
+import re
 import sys
 from collections.abc import Mapping
 from typing import Annotated
@@ -18,6 +20,12 @@ READ_TOOL = "get_study_assignment"
 SEARCH_ENDPOINT = "https://api.deepseek.com/v1/tools/search"
 API_KEY_ENV = "ASSIGNMENT_WEB_SEARCH_KEY"
 RESULT_LIMIT = 5
+DNS_LABEL = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+DNS_TLD = re.compile(r"^(?:[a-z]{2,}|xn--[a-z0-9-]{2,})$")
+NAT64_NETWORKS = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+)
 
 
 def configured_search_key() -> str:
@@ -45,16 +53,64 @@ class Reference(ToolArgs):
     @field_validator("url")
     @classmethod
     def public_link(cls, value: str) -> str:
-        parts = urlsplit(value)
-        if (
-            parts.scheme not in ("http", "https")
-            or not parts.hostname
-            or parts.username is not None
-            or parts.password is not None
-            or any(char.isspace() or ord(char) < 32 for char in value)
+        if any(
+            char.isspace() or ord(char) < 32 or ord(char) == 127 or char == "\\" for char in value
         ):
             raise ValueError("Invalid web link")
+        parts = urlsplit(value)
+        try:
+            port = parts.port
+        except ValueError as exc:
+            raise ValueError("Invalid web link") from exc
+        if port == 0:
+            raise ValueError("Invalid web link")
+        raw_host = parts.hostname or ""
+        if raw_host.endswith("..") or "%" in raw_host:
+            raise ValueError("Invalid web link")
+        host = raw_host.rstrip(".").lower()
+        if (
+            parts.scheme not in ("http", "https")
+            or not host
+            or host == "localhost"
+            or host.endswith((".localhost", ".local", ".localdomain", ".internal", ".home.arpa"))
+            or parts.username is not None
+            or parts.password is not None
+        ):
+            raise ValueError("Invalid web link")
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            labels = host.split(".")
+            if (
+                len(labels) < 2
+                or len(host) > 253
+                or not all(DNS_LABEL.fullmatch(label) for label in labels)
+                or not DNS_TLD.fullmatch(labels[-1])
+            ):
+                raise ValueError("Invalid web link") from None
+        else:
+            if not _is_public_ip(ip):
+                raise ValueError("Invalid web link")
         return value
+
+
+def _is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.ipv4_mapped is not None:
+            return _is_public_ip(ip.ipv4_mapped)
+        if any(ip in net for net in NAT64_NETWORKS):
+            return False
+    return bool(
+        ip.is_global
+        and not (
+            ip.is_multicast
+            or ip.is_private
+            or ip.is_loopback
+            or ip.is_link_local
+            or ip.is_reserved
+            or ip.is_unspecified
+        )
+    )
 
 
 class SearchResponse(ToolArgs):
