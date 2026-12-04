@@ -10,11 +10,19 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.12", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache-suffix: ${{ matrix.python-version }}
       - run: uv sync --locked
       - name: requirements.txt matches uv.lock
+        if: matrix.python-version == '3.12'
         shell: bash
         run: >-
           diff <(uv export --locked --format requirements-txt --no-dev --no-hashes --no-annotate | grep -v '^#')
