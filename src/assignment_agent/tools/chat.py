@@ -1,3 +1,4 @@
+import re
 import sqlite3
 from datetime import datetime, time
 from typing import Annotated, Literal
@@ -11,6 +12,7 @@ from assignment_agent.domain.models import (
     NoticeSource,
     Task,
     TaskText,
+    identity,
     require_iso_datetime,
 )
 from assignment_agent.domain.planner import build_plan
@@ -26,6 +28,10 @@ from assignment_agent.tools.registry import ToolRegistry, ToolResult, rejected
 Deadline = Annotated[AwareDatetime, BeforeValidator(require_iso_datetime)]
 PAGE_SIZE = 8
 PLAN_LIMIT = 12
+CLOCK_TIME = re.compile(
+    r"[0-9]{1,2}\s*(?::[0-9]{2}|点|时|am|pm)|[零〇一二两三四五六七八九十]{1,3}\s*[点时]|中午|正午|午夜"
+)
+DEADLINE_QUOTE = "原样摘录用户给出截止时刻的原话，例如“明晚八点”“23:59 前”"
 
 
 class SearchArgs(ToolArgs):
@@ -38,6 +44,7 @@ class SearchArgs(ToolArgs):
 
 class CreateArgs(FindArgs):
     deadline: Deadline
+    deadline_quote: TaskText | None = Field(None, description=DEADLINE_QUOTE)
     estimated_minutes: Minutes = 60
     content: AssignmentContent | None = None
 
@@ -46,6 +53,7 @@ class UpdateArgs(IdArgs):
     course: TaskText | None = None
     title: TaskText | None = None
     deadline: Deadline | None = None
+    deadline_quote: TaskText | None = Field(None, description=DEADLINE_QUOTE)
     estimated_minutes: Minutes | None = None
     completed: StrictBool | None = None
     content: AssignmentContent | None = None
@@ -76,9 +84,12 @@ class ChatTools:
         allowed_writes: frozenset[str] | None = None,
         allow_content_edit: bool = False,
         pending_content_edit: bool = False,
+        evidence: str = "",
     ):
+        """`evidence` is the conversation text a new deadline time must be quoted from."""
         self.store = store
         self.now = now
+        self.evidence = identity(evidence)
         self.daily_start = daily_start
         self.daily_minutes = daily_minutes
         self.observed: dict[int, Task] = {}
@@ -107,14 +118,16 @@ class ChatTools:
         )
         register(
             "create_assignment",
-            "直接新增一项作业。需要课程、作业名和带时区的确切截止时间；预计耗时默认 60 分钟；作业内容 content 仅在用户明确提供时设置。",
+            "直接新增一项作业。需要课程、作业名和带时区的确切截止时间，并在 deadline_quote 摘录用户说出截止时刻的原话；"
+            "用户没说几点时不要调用，先追问。预计耗时默认 60 分钟；作业内容 content 仅在用户明确提供时设置。",
             CreateArgs,
             self.create_assignment,
             effect="write",
         )
         register(
             "update_assignment",
-            "修改本轮查询确认的作业。仅传要修改的字段。content 仅保存用户明确要求的内容，明确清空传 null；"
+            "修改本轮查询确认的作业。仅传要修改的字段；改期时同样要在 deadline_quote 摘录用户说出新时刻的原话。"
+            "content 仅保存用户明确要求的内容，明确清空传 null；"
             "用户这一轮确认了上一轮待办的内容编辑目标时，传 resume_content_edit=true，仅更新 content。",
             UpdateArgs,
             self.update_assignment,
@@ -248,6 +261,15 @@ class ChatTools:
             return rejected("archived", "作业已在回收区，请先恢复")
         return task
 
+    def _unquoted_deadline(self, quote: str | None) -> ToolResult | None:
+        text = identity(quote or "")
+        if text and text in self.evidence and CLOCK_TIME.search(text):
+            return None
+        return rejected(
+            "deadline_time_unconfirmed",
+            "用户原话里找不到具体截止时刻，未写入；请先问用户几点截止，不要自行假设",
+        )
+
     def _change_result(self, task: Task, action: str) -> ToolResult:
         self.writes += 1
         self.observed[task.id] = task
@@ -258,6 +280,8 @@ class ChatTools:
         )
 
     def create_assignment(self, args: CreateArgs) -> ToolResult:
+        if denied := self._unquoted_deadline(args.deadline_quote):
+            return denied
         content = normalize_content(args.content)
         if content is not None and not self.allow_content_edit:
             return rejected("content_not_requested", "用户未明确提供作业内容，请省略 content")
@@ -287,7 +311,9 @@ class ChatTools:
         task = self._require_target(args)
         if isinstance(task, ToolResult):
             return task
-        patch = args.model_dump(exclude_none=True, exclude={"task_id", "resume_content_edit"})
+        patch = args.model_dump(
+            exclude_none=True, exclude={"task_id", "resume_content_edit", "deadline_quote"}
+        )
         patch.pop("content", None)
         resume = args.resume_content_edit and self.pending_content_edit
         if args.resume_content_edit and not resume:
@@ -303,6 +329,8 @@ class ChatTools:
                 return rejected("content_not_requested", "未收到明确作业内容修改指令，未写入")
             patch["content"] = content
         patch = {key: value for key, value in patch.items() if getattr(task, key) != value}
+        if "deadline" in patch and (denied := self._unquoted_deadline(args.deadline_quote)):
+            return denied
         if not patch:
             return ToolResult(
                 {"assignment": describe_task(task), "changed": False}, "没有需要修改的字段"

@@ -173,7 +173,8 @@ def test_online_chat_commits_and_refreshes_task_list_without_confirm(
                             "function": {
                                 "name": "create_assignment",
                                 "arguments": '{"course":"数据库","title":"实验一",'
-                                '"deadline":"2030-01-02T21:00:00+08:00"}',
+                                '"deadline":"2030-01-02T21:00:00+08:00",'
+                                '"deadline_quote":"2030 年 1 月 2 日晚上九点"}',
                             },
                         }
                     ],

@@ -30,20 +30,16 @@ def dispatch(tools, name, **args):
 
 
 def test_chat_tools_change_and_restore_the_same_row(store):
-    tools = ChatTools(store, NOW, time(18), 120)
-    _, created = dispatch(tools, "create_assignment", course="数据库", title="实验一", deadline=DUE)
+    tools = ChatTools(store, NOW, time(18), 120, evidence="数据库实验一明晚八点交")
+    new = {"course": "数据库", "title": "实验一", "deadline": DUE, "deadline_quote": "明晚八点"}
+    _, created = dispatch(tools, "create_assignment", **new)
     assert created.changed
     [original] = store.list_tasks()
     assert original.estimated_minutes == 60
     archived = dispatch(tools, "delete_assignment", task_id=original.id)[1]
     assert archived.changed and not store.list_tasks()
     assert dispatch(tools, "get_study_plan")[0]["sessions"] == []
-    assert (
-        dispatch(tools, "create_assignment", course="数据库", title="实验一", deadline=DUE)[0][
-            "error"
-        ]
-        == "conflict"
-    )
+    assert dispatch(tools, "create_assignment", **new)[0]["error"] == "conflict"
     new_turn = ChatTools(store, NOW, time(18), 120)
     assert (
         dispatch(new_turn, "restore_assignment", task_id=original.id)[0]["error"]
@@ -130,7 +126,12 @@ def test_committed_write_is_reported_when_model_fails_before_reply(store, monkey
                         "function": {
                             "name": "create_assignment",
                             "arguments": json.dumps(
-                                {"course": "CS", "title": "Lab", "deadline": DUE}
+                                {
+                                    "course": "CS",
+                                    "title": "Lab",
+                                    "deadline": DUE,
+                                    "deadline_quote": "明晚八点",
+                                }
                             ),
                         },
                     }
@@ -141,7 +142,7 @@ def test_committed_write_is_reported_when_model_fails_before_reply(store, monkey
 
     monkeypatch.setattr(runtime.client.chat.completions, "create", fake_create)
     reply = agent.respond(
-        "加一个作业",
+        "加一个作业，明晚八点交",
         [ChatTurn("刚才聊了什么", agent._incomplete("没连上", ()))],
         now=NOW,
         daily_start=time(18),
@@ -155,9 +156,33 @@ def test_committed_write_is_reported_when_model_fails_before_reply(store, monkey
     [receipt] = TaskStore(store.path).receipts(request_id="once")
     assert receipt.before is None and receipt.after.title == "Lab"
     replay = agent.respond(
-        "加一个作业", [], now=NOW, daily_start=time(18), daily_minutes=120, request_id="once"
+        "加一个作业，明晚八点交",
+        [],
+        now=NOW,
+        daily_start=time(18),
+        daily_minutes=120,
+        request_id="once",
     )
     assert replay.receipts == (receipt,) and len(seen) == 2
+
+
+def test_new_deadline_must_quote_a_clock_time_from_the_conversation(store):
+    tools = ChatTools(store, NOW, time(18), 120, evidence="数据库实验一后天晚上交\n九点")
+
+    def create(**quote):
+        args = {"course": "数据库", "title": "实验一", "deadline": DUE, **quote}
+        return dispatch(tools, "create_assignment", **args)[0]
+
+    for quote in ({}, {"deadline_quote": "后天晚上"}, {"deadline_quote": "十点"}):
+        assert create(**quote)["error"] == "deadline_time_unconfirmed"
+    assert not store.list_tasks()
+    assert create(deadline_quote="九点")["changed"]
+    [task] = store.list_tasks()
+    assert dispatch(tools, "update_assignment", task_id=task.id, title="实验一报告")[1].changed
+    moved = dispatch(
+        tools, "update_assignment", task_id=task.id, deadline="2026-12-05T21:00:00+08:00"
+    )
+    assert moved[0]["error"] == "deadline_time_unconfirmed"
 
 
 def test_runtime_accumulates_usage_across_requests(store, monkeypatch):

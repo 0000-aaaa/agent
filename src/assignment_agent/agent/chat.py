@@ -56,7 +56,7 @@ deadline 为 “2026-12-08T00:00:00+08:00”。用实际当前时间推断年份
 用户单独说“撤销最近一次修改”时调用 undo_last_change；“撤销完成”则是把明确作业改为未完成。
 如果用户只回复某个候选的 #ID 或名称，且上一轮在等待指定目标，将它视为对上一轮操作的补充。
 只有用户明确指定多项时才多项修改，每轮最多五项；不能擅自扩大筛选范围。
-新增或改期须有确切的截止日期和时刻，解析成含时区的 ISO 8601 时间。
+新增或改期须有用户给出的确切截止日期和时刻，解析成含时区的 ISO 8601 时间，并在 deadline_quote 摘录用户原话。
 相对日期以提供的北京时间为准；“晚上”“周末”没有明确时刻时先追问，不默认具体时间。
 新增未给耗时使用默认 60 分钟；修改未给出的字段保持不变。
 作业内容 content 独立于标题。默认无；只有用户明确提供要保存的正文时才填入，不要自行生成。
@@ -168,6 +168,10 @@ class ChatAgent:
         if undo and previous and any(word in message for word in ("刚才", "上一步", "上一条")):
             if previous[-1].undo_of is None:
                 undo_expected = previous[-1].id
+        # A time the assistant proposed last turn counts once the user replies to it.
+        evidence = [turn.user for turn in history[-HISTORY_TURNS:]] + [message]
+        if history:
+            evidence.append(history[-1].reply.message)
         tools = ChatTools(
             self.store,
             now,
@@ -181,6 +185,7 @@ class ChatAgent:
             ),
             allow_content_edit=content_edit,
             pending_content_edit=pending_content,
+            evidence="\n".join(evidence),
         )
         web = StudyWebTools(tools.observed, configured_search_key()) if study_search else None
         if web:
