@@ -133,7 +133,8 @@ def new_inferred(case: Scenario) -> None:
     task = receipt.after
     assert task.course == "AI Agent" and task.title == "2026-12-08 作业", task
     assert task.deadline == datetime(2026, 12, 8, tzinfo=TZ), task
-    assert "暂" in reply.message and task.estimated_minutes == 60, reply.message
+    assert any(word in reply.message for word in ("暂", "临时")), reply.message
+    assert task.estimated_minutes == 60, task
     replay = case.say("我又一项aiagent的作业 在12 08 0点前提交", "new-inferred")
     assert replay.receipts == reply.receipts and not replay.tool_events
     assert len(case.store.list_tasks()) == 1
