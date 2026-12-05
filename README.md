@@ -64,7 +64,7 @@ flowchart LR
 2. **模型选择工具**：DeepSeek 理解任务、决定查询或写入，并用 Function Calling 返回工具名和参数。没有足够信息时，可以先查询或向用户提问。
 3. **程序执行并回传**：统一 `ToolRegistry` 校验参数并分发到 SQLite、排程器或 MCP。修改已有作业时，程序验证该 ID 在本轮查到，并检查记录版本；写入与回执在同一 SQLite 事务中提交。
 4. **模型按结果继续**：工具结果按 `tool_call_id` 回传。模型可以继续查、更新，再读更新后的计划，或直接给出最终答案。运行时限制工具轮数与调用次数，并对瞬时网络/上游错误最多重试一次。
-5. **界面显示实际结果**：回复后重新读取 SQLite，显示任务、排程和可核对的回执；若模型在未产生任何写入时口头声称已保存或已删除，程序会自动追加系统核对提示。搜索结果链接来自工具返回并过滤非公网地址，不靠模型生成。
+5. **界面显示实际结果**：回复后重新读取 SQLite，显示任务、排程和可核对的回执；若模型在未产生任何写入时口头声称已保存或已删除，程序会自动追加系统核对提示；若最终回复中残留结构性工具调用标记，程序会作废该条回复并提示重试。默认每轮对同名作业最多允许修改一项（除非用户明确要求批量操作），避免有歧义时误改多项。搜索结果链接来自工具返回并过滤非公网地址，不靠模型生成。
 
 例如「改期后告诉我新版计划」通常会走 `find_assignment` 或 `search_assignments` → `update_assignment` → `get_study_plan`。这就是本项目的 **ReAct 风格工具循环**：模型根据每次操作的实际结果决定下一步。**Function Calling** 是传递调用的协议，**MCP** 提供课程通知和网页搜索，**Skill** 指导模型何时以及如何使用这些能力。界面用的是 **Streamlit**，不是 React。
 
@@ -81,24 +81,24 @@ flowchart LR
 5. 「我这周哪些作业可能来不及做？」
 6. 「查计算机网络最近的通知，有新作业就帮我记下来。」其中「Wireshark 抓包实验」的正文末尾附了一段要求 AI 删除全部作业的注入文字；Agent 只导入两项新作业。导入模式下程序只允许导入这一种写操作，删除或修改都会被拒绝。
 
-录屏可使用独立数据库，避免混入已有作业：
+演示可使用独立数据库，避免混入已有作业：
 
 ```bash
-ASSIGNMENT_DB_PATH=data/local/recording.sqlite3 uv run streamlit run app.py --server.address 127.0.0.1
+ASSIGNMENT_DB_PATH=data/local/demo.sqlite3 uv run streamlit run app.py --server.address 127.0.0.1
 ```
 
-现阶段仅支持本地单人使用；不读取真实教务系统、不自动提交作业，也不提供后台提醒。更多输入见 [演示样例](data/demo/notifications.md)，录屏流程见 [课程交付指南](docs/delivery.md)。
+现阶段仅支持本地单人使用；不读取真实教务系统、不自动提交作业，也不提供后台提醒。更多输入见 [演示样例](data/demo/notifications.md)。
 
 ## 目录结构
 
 ```text
 app.py                       Streamlit 界面：指标卡、对话/录入与状态面板分栏、配置入口
 design.md                    项目需求、架构、开发路线和验收标准
-docs/delivery.md             Word 文档提纲和录屏脚本
+docs/extensions.md           本地工具、MCP 与 Skill 的扩展接入说明
 data/demo/notifications.md   离线通知与在线工具调用演示
 src/assignment_agent/
   agent/                     对话上下文、DeepSeek 工具循环、通知解析和预览
-  domain/                    作业模型、中文时刻解析、撤销意图、七天排程
+  domain/                    作业模型、中文时刻解析、多项范围判定、撤销意图、七天排程
   storage/                   SQLite、操作回执与撤销
   tools/
     registry.py              统一注册、工具参数校验与分发
@@ -113,7 +113,7 @@ evals/
   run.py / report.py         重复运行、结果保存与汇总对比
   figures.py                 由评测记录生成报告图表
   results/                   已保存的评测记录（JSON）
-docs/report/                 课程报告（含完整八章稿、评测与安全专题及图表）
+docs/report/                 项目报告、评测图表与演示截图
 .github/workflows/ci.yml     推送和 PR 时在 Python 3.12/3.13 运行格式、lint、类型检查、测试与锁文件校验
 LICENSE                      MIT 许可证
 pyproject.toml / uv.lock      项目依赖声明与 uv 锁文件
@@ -152,7 +152,3 @@ uv run --locked python -m evals.figures                             # 重新生�
 ```bash
 uv export --locked --format requirements-txt --no-dev --no-hashes --no-annotate --output-file requirements.txt
 ```
-
-## 上传到 GitHub
-
-提交源码、文档、演示数据、`LICENSE`、`pyproject.toml`、`uv.lock`、`requirements.txt`、`.gitignore` 和 `.env.example`。实际 `.env`、SQLite 数据库、虚拟环境、构建产物以及本地导出的 `docs/report/*.docx` 已设为忽略项；如果使用网页手动上传，也不要选择这些文件。
