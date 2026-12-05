@@ -319,11 +319,14 @@ class ChatTools:
             "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
         )
 
-    def _change_result(self, task: Task, action: str, *, track_title: bool = False) -> ToolResult:
+    def _change_result(
+        self, task: Task, action: str, *, tracked: tuple[str, ...] = ()
+    ) -> ToolResult:
         self.writes += 1
         self.observed[task.id] = task
-        if track_title:
-            self.changed_titles.setdefault(identity(task.title), task.id)
+        # Record the title before and after, so renaming inside a turn cannot slip past the guard.
+        for title in tracked:
+            self.changed_titles.setdefault(identity(title), task.id)
         return ToolResult(
             {"assignment": describe_task(task), "changed": True},
             f"{action} #{task.id} {task.course} / {task.title}",
@@ -390,7 +393,7 @@ class ChatTools:
         return self._change_result(
             self.store.update(task, request_id=self.request_id, **patch),
             "已更新",
-            track_title=True,
+            tracked=(task.title, str(patch.get("title", task.title))),
         )
 
     def delete_assignment(self, args: IdArgs) -> ToolResult:
@@ -400,7 +403,7 @@ class ChatTools:
         return self._change_result(
             self.store.update(task, archived=True, request_id=self.request_id),
             "已移入回收区",
-            track_title=True,
+            tracked=(task.title,),
         )
 
     def restore_assignment(self, args: IdArgs) -> ToolResult:
@@ -410,7 +413,7 @@ class ChatTools:
         return self._change_result(
             self.store.update(task, archived=False, request_id=self.request_id),
             "已恢复",
-            track_title=True,
+            tracked=(task.title,),
         )
 
     def undo_last_change(self, _args: ToolArgs) -> ToolResult:

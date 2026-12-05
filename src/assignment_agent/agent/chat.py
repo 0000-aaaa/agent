@@ -61,9 +61,12 @@ UNVERIFIED_WRITE_CLAIM = re.compile(
     rf"|^\s*我?(?:帮你|为你)?(?:记下来?了|记好了|保存好了|删掉了|删除了|改好了)(?=\s|$)"
     rf")"
 )
-TOOL_MARKUP = re.compile(
-    r"[<｜]{1,2}\s*[｜|]?\s*(?:DSML|tool_call|function_call|invoke name|antml)"
-    r"|<\s*/?\s*(?:tool_call|function_call|invoke|parameter)\b"
+# Only structural leaks count: a reply that merely mentions <invoke> stays usable.
+PROVIDER_MARKUP = re.compile(
+    r"[｜|]\s*[｜|]?\s*(?:DSML|tool[_▁]?calls?|function[_▁]?calls?)\s*[｜|]"
+)
+OPENING_MARKUP = re.compile(
+    r"^\s*<\s*[/｜|]?\s*(?:DSML|tool_call|function_call|invoke|parameter|antml)", re.IGNORECASE
 )
 SKIP_PRIOR_STATE = re.compile(r"无需重复|没有重复|未重复|此前已|之前已|上一轮已|原本已|原本就")
 SKIP_CONDITIONAL_CLAUSE = re.compile(r"如果|如需|要不要|是否|需要我|请告诉我|可以让我|想让我|[？?]")
@@ -136,7 +139,7 @@ def accepts_proposal(message: str, previous: ChatReply) -> bool:
 
 def leaks_tool_markup(answer: str) -> bool:
     """Some providers emit their internal function-call markup as plain reply text."""
-    return bool(TOOL_MARKUP.search(answer))
+    return bool(PROVIDER_MARKUP.search(answer) or OPENING_MARKUP.match(answer))
 
 
 def claims_unverified_write(answer: str) -> bool:

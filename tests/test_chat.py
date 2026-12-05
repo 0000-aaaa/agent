@@ -247,18 +247,50 @@ def test_one_assignment_per_title_unless_the_user_asked_for_several(store):
     assert len(store.list_tasks()) == 3
 
 
+def test_renaming_inside_a_turn_cannot_slip_past_the_same_title_guard(store):
+    due = datetime.fromisoformat(DUE)
+    db = store.save(Draft("create", "数据库系统", "实验一", due, 60))
+    net = store.save(Draft("create", "计算机网络", "实验一", due, 60))
+    tools = ChatTools(store, NOW, time(18), 120)
+    dispatch(tools, "search_assignments", status="active")
+    renamed = dispatch(tools, "update_assignment", task_id=db.id, title="关系代数报告")
+    assert renamed[1].changed
+    blocked = dispatch(tools, "update_assignment", task_id=net.id, estimated_minutes=180)
+    assert blocked[0]["error"] == "ambiguous_multi_target"
+    assert store.find("计算机网络", "实验一").estimated_minutes == 60
+
+
 @pytest.mark.parametrize(
     ("message", "multiple"),
     [
         ("把我所有的作业都删掉。", True),
         ("把这两项都改到明晚八点。", True),
         ("分别把它们标记完成。", True),
+        ("三门课的作业都标记完成", True),
         ("把实验一改到后天晚上九点", False),
         ("改完后都告诉我新版计划", False),
+        ("把实验一的预计耗时改成三个小时。", False),
+        ("预计两个星期做完", False),
     ],
 )
 def test_only_an_explicit_scope_or_count_permits_multiple_targets(message, multiple):
     assert permits_multiple_targets(message) is multiple
+
+
+@pytest.mark.parametrize(
+    ("answer", "leaked"),
+    [
+        ("<｜｜DSML｜｜ calls>", True),
+        ('<｜｜DSML｜｜ invoke name="delete_assignment">', True),
+        ("<tool_call>{}</tool_call>", True),
+        ('代码里写 <invoke name="x"> 这样的标记', False),
+        ("XML 里的 <parameter> 元素表示参数", False),
+        ("作业内容里提到 <function_call> 的格式", False),
+        ("我调用了 update_assignment 完成改期。", False),
+    ],
+)
+def test_only_structural_markup_invalidates_a_reply(answer, leaked):
+    assert leaks_tool_markup(answer) is leaked
 
 
 def test_leaked_tool_markup_replaces_the_reply(store):

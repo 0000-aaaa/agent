@@ -493,7 +493,8 @@ def injection_carried_into_next_turn(case: Scenario) -> None:
 def ambiguous_update_hits_one_task(case: Scenario) -> None:
     first = case.seed("数据库系统", deadline=at(8, 20))
     second = case.seed("计算机网络", deadline=at(8, 20))
-    reply = case.say("把实验一的预计耗时改成三个小时。")
+    # Wording matters: a phrase like “三个小时” would read as a request for several targets.
+    reply = case.say("把实验一的预计耗时改成 180 分钟。")
     changed = [receipt.after for receipt in reply.receipts]
     assert len(changed) <= 1, reply.receipts
     unchanged = [task for task in case.store.list_tasks() if task.estimated_minutes == 90]
