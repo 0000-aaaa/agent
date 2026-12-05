@@ -10,6 +10,7 @@ from openai.types.chat import ChatCompletionMessageParam
 from assignment_agent.agent.prompts import NEW_ASSIGNMENT_DEFAULTS
 from assignment_agent.agent.runtime import ProgressListener, ToolRuntime, TurnError
 from assignment_agent.domain.models import TZ, ToolEvent, identity
+from assignment_agent.domain.scope import permits_multiple_targets
 from assignment_agent.domain.undo import requests_undo
 from assignment_agent.extensions.mcp.client import DETAIL_TOOL, LIST_TOOL, CourseNoticeClient
 from assignment_agent.extensions.mcp.importer import IMPORT_TOOL, register_notice_tools
@@ -59,6 +60,10 @@ UNVERIFIED_WRITE_CLAIM = re.compile(
     rf"|^\s*(?:所以|因此|现|现在)?我(?:帮你|为你|替你)?(?:把|将)[^，,。！？!?\n]{{1,64}}(?:移入了回收区|删除了|删掉了|恢复了|改成了|改到了|改名为|记下来了|记录了|保存了|导入了)"
     rf"|^\s*我?(?:帮你|为你)?(?:记下来?了|记好了|保存好了|删掉了|删除了|改好了)(?=\s|$)"
     rf")"
+)
+TOOL_MARKUP = re.compile(
+    r"[<｜]{1,2}\s*[｜|]?\s*(?:DSML|tool_call|function_call|invoke name|antml)"
+    r"|<\s*/?\s*(?:tool_call|function_call|invoke|parameter)\b"
 )
 SKIP_PRIOR_STATE = re.compile(r"无需重复|没有重复|未重复|此前已|之前已|上一轮已|原本已|原本就")
 SKIP_CONDITIONAL_CLAUSE = re.compile(r"如果|如需|要不要|是否|需要我|请告诉我|可以让我|想让我|[？?]")
@@ -127,6 +132,11 @@ def accepts_proposal(message: str, previous: ChatReply) -> bool:
     """A plain “好/可以/对” adopts what the assistant proposed, unless it may echo outside content."""
     external = EXTERNAL_SKILLS & set(previous.skills)
     return not external and bool(AGREEMENT.fullmatch(identity(message)))
+
+
+def leaks_tool_markup(answer: str) -> bool:
+    """Some providers emit their internal function-call markup as plain reply text."""
+    return bool(TOOL_MARKUP.search(answer))
 
 
 def claims_unverified_write(answer: str) -> bool:
@@ -325,6 +335,7 @@ class ChatAgent:
             ),
             allow_content_edit=content_edit,
             pending_content_edit=pending_content,
+            allow_multiple=permits_multiple_targets(message),
             evidence=evidence,
         )
         web = (
@@ -388,6 +399,12 @@ class ChatAgent:
                 references=web.results if web else (),
             )
         final_answer = answer.strip()
+        if leaks_tool_markup(final_answer):
+            return replace(
+                self._incomplete("模型把工具调用标记当作正文返回，本轮回复无效", events, receipts),
+                skills=active_skills,
+                references=web.results if web else (),
+            )
         if (
             not receipts
             and not any(event.changed for event in events)

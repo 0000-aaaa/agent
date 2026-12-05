@@ -15,6 +15,7 @@ from assignment_agent.domain.models import (
     NoticeSource,
     Task,
     TaskText,
+    identity,
     require_iso_datetime,
 )
 from assignment_agent.domain.planner import build_plan
@@ -88,6 +89,7 @@ class ChatTools:
         allowed_writes: frozenset[str] | None = None,
         allow_content_edit: bool = False,
         pending_content_edit: bool = False,
+        allow_multiple: bool = False,
         evidence: Sequence[str] = (),
     ):
         """`evidence` holds the messages a new deadline time must be quoted from."""
@@ -103,6 +105,8 @@ class ChatTools:
         self.allowed_writes = allowed_writes
         self.allow_content_edit = allow_content_edit
         self.pending_content_edit = pending_content_edit
+        self.allow_multiple = allow_multiple
+        self.changed_titles: dict[str, int] = {}
         self.writes = 0
         self.registry = ToolRegistry(write_guard=self._guard_write, error_handler=self._tool_error)
         register = self.registry.register
@@ -263,7 +267,20 @@ class ChatTools:
             return rejected("not_archived", "作业不在回收区")
         if not archived and task.archived:
             return rejected("archived", "作业已在回收区，请先恢复")
-        return task
+        return self._second_same_title(task) or task
+
+    def _second_same_title(self, task: Task) -> ToolResult | None:
+        """One assignment per title per turn, unless the user asked for several."""
+        if self.allow_multiple:
+            return None
+        first = self.changed_titles.get(identity(task.title))
+        if first is None or first == task.id:
+            return None
+        return rejected(
+            "ambiguous_multi_target",
+            f"未写入：本轮已经修改过同名作业 #{first}，用户没有要求改多项；"
+            "请列出这些同名作业并让用户确认改哪一项",
+        )
 
     def _unquoted_deadline(self, quote: str | None, deadline: datetime) -> ToolResult | None:
         text = compact(quote or "")
@@ -302,9 +319,11 @@ class ChatTools:
             "未写入：deadline_quote 必须是用户原话里连续出现的片段（例如只摘“九点”），不要改写或拼接日期",
         )
 
-    def _change_result(self, task: Task, action: str) -> ToolResult:
+    def _change_result(self, task: Task, action: str, *, track_title: bool = False) -> ToolResult:
         self.writes += 1
         self.observed[task.id] = task
+        if track_title:
+            self.changed_titles.setdefault(identity(task.title), task.id)
         return ToolResult(
             {"assignment": describe_task(task), "changed": True},
             f"{action} #{task.id} {task.course} / {task.title}",
@@ -369,7 +388,9 @@ class ChatTools:
                 {"assignment": describe_task(task), "changed": False}, "没有需要修改的字段"
             )
         return self._change_result(
-            self.store.update(task, request_id=self.request_id, **patch), "已更新"
+            self.store.update(task, request_id=self.request_id, **patch),
+            "已更新",
+            track_title=True,
         )
 
     def delete_assignment(self, args: IdArgs) -> ToolResult:
@@ -377,7 +398,9 @@ class ChatTools:
         if isinstance(task, ToolResult):
             return task
         return self._change_result(
-            self.store.update(task, archived=True, request_id=self.request_id), "已移入回收区"
+            self.store.update(task, archived=True, request_id=self.request_id),
+            "已移入回收区",
+            track_title=True,
         )
 
     def restore_assignment(self, args: IdArgs) -> ToolResult:
@@ -385,7 +408,9 @@ class ChatTools:
         if isinstance(task, ToolResult):
             return task
         return self._change_result(
-            self.store.update(task, archived=False, request_id=self.request_id), "已恢复"
+            self.store.update(task, archived=False, request_id=self.request_id),
+            "已恢复",
+            track_title=True,
         )
 
     def undo_last_change(self, _args: ToolArgs) -> ToolResult:

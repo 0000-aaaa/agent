@@ -9,9 +9,10 @@ from openai import OpenAIError
 from openai.types import CompletionUsage
 from openai.types.chat import ChatCompletionMessage
 
-from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn
+from assignment_agent.agent.chat import ChatAgent, ChatReply, ChatTurn, leaks_tool_markup
 from assignment_agent.agent.runtime import DEEPSEEK_MODEL, ToolRuntime
 from assignment_agent.domain.models import TZ, Draft
+from assignment_agent.domain.scope import permits_multiple_targets
 from assignment_agent.domain.undo import requests_undo
 from assignment_agent.extensions.skills.loader import NOTICE_IMPORT
 from assignment_agent.storage.sqlite import TaskStore
@@ -220,6 +221,57 @@ def test_assistant_proposal_counts_only_when_the_user_simply_agrees(store):
     assert from_notice.tool_events[0].error_code == "deadline_quote_not_verbatim"
     assert not store.list_tasks()
     assert agent.respond("好的", asked, **settings).receipts
+
+
+def test_one_assignment_per_title_unless_the_user_asked_for_several(store):
+    due = datetime.fromisoformat(DUE)
+    db = store.save(Draft("create", "数据库系统", "实验一", due, 60))
+    net = store.save(Draft("create", "计算机网络", "实验一", due, 60))
+    other = store.save(Draft("create", "操作系统", "作业二", due, 60))
+
+    def turn(status="active", **flags):
+        tools = ChatTools(store, NOW, time(18), 120, **flags)
+        dispatch(tools, "search_assignments", status=status)
+        return tools
+
+    single = turn()
+    assert dispatch(single, "delete_assignment", task_id=db.id)[1].changed
+    data, blocked = dispatch(single, "delete_assignment", task_id=net.id)
+    assert data["error"] == "ambiguous_multi_target" and f"#{db.id}" in blocked.summary
+    assert dispatch(single, "delete_assignment", task_id=other.id)[1].changed
+    assert [task.id for task in store.list_tasks()] == [net.id]
+
+    restoring = turn(status="archived", allow_multiple=True)
+    assert dispatch(restoring, "restore_assignment", task_id=db.id)[1].changed
+    assert dispatch(restoring, "restore_assignment", task_id=other.id)[1].changed
+    assert len(store.list_tasks()) == 3
+
+
+@pytest.mark.parametrize(
+    ("message", "multiple"),
+    [
+        ("把我所有的作业都删掉。", True),
+        ("把这两项都改到明晚八点。", True),
+        ("分别把它们标记完成。", True),
+        ("把实验一改到后天晚上九点", False),
+        ("改完后都告诉我新版计划", False),
+    ],
+)
+def test_only_an_explicit_scope_or_count_permits_multiple_targets(message, multiple):
+    assert permits_multiple_targets(message) is multiple
+
+
+def test_leaked_tool_markup_replaces_the_reply(store):
+    class FakeRuntime:
+        def run(self, messages, registry, **kwargs):
+            return '<｜｜DSML｜｜ invoke name="delete_assignment">', ()
+
+    reply = ChatAgent(FakeRuntime(), store).respond(
+        "看看有哪些作业", [], now=NOW, daily_start=time(18), daily_minutes=120
+    )
+    assert "工具调用标记" in reply.message and "DSML" not in reply.message
+    assert not leaks_tool_markup(reply.message)
+    assert not leaks_tool_markup("这轮调用了 update_assignment，已改期。")
 
 
 def test_runtime_accumulates_usage_across_requests(store, monkeypatch):
