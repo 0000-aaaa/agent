@@ -15,7 +15,8 @@ from assignment_agent.extensions.mcp.notices import (
 from assignment_agent.extensions.mcp.transport import TOOL_ERRORS, call_stdio_tool
 from assignment_agent.tools.registry import ToolRegistry, ToolResult, rejected
 
-TIMEOUT = 8
+# A healthy call costs about 0.5 s; the ceiling only covers a busy machine's cold start.
+TIMEOUT = 12
 LIST_TOOL = "mcp__course_notices__list_course_notices"
 DETAIL_TOOL = "mcp__course_notices__get_course_notice"
 
